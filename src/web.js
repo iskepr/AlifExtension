@@ -1458,6 +1458,11 @@ function blockEndLine(lines, startLine) {
 			continue;
 		}
 		if (indentOf(line) <= baseIndent) {
+			// `نهاية` بنفس تزحزح الفاتحة جزء من البلوك، فمدى الرمز لازم يغطيها
+			const keyword = line.trim().split(/[\s(]/)[0];
+			if (indentOf(line) === baseIndent && keyword === 'نهاية') {
+				end = i;
+			}
 			break;
 		}
 		end = i;
@@ -1505,7 +1510,16 @@ function documentSymbols(document) {
 
 	const symbols = [];
 	const stack = [];
+	const seenVariables = new Set();
 	for (const item of found) {
+		// إعادة إسناد نفس الاسم في نفس النطاق مش تعريف جديد، فمش بتعمل رمز تاني
+		if (item.kind === vscode.SymbolKind.Variable) {
+			const key = item.indent + ':' + item.name;
+			if (seenVariables.has(key)) {
+				continue;
+			}
+			seenVariables.add(key);
+		}
 		const lastLine = item.kind === vscode.SymbolKind.Variable ? item.line : blockEndLine(lines, item.line);
 		const symbol = new vscode.DocumentSymbol(
 			item.name,
@@ -1522,7 +1536,10 @@ function documentSymbols(document) {
 		} else {
 			symbols.push(symbol);
 		}
-		stack.push({ indent: item.indent, symbol });
+		// المتغيرات مش حاويات، فمش بتستقبل اللي بعدها كأولاد
+		if (item.kind !== vscode.SymbolKind.Variable) {
+			stack.push({ indent: item.indent, symbol });
+		}
 	}
 	return symbols;
 }

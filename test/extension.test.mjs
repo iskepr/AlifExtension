@@ -1587,3 +1587,29 @@ test('الإكمال بيرتّب بالأقرب نطاقًا والأكتر ا�
 	assert.deepEqual([...sortTexts].sort(), sortTexts, 'مفاتيح الترتيب مش تصاعدية');
 	assert.equal(new Set(labels).size, labels.length, 'فيه اقتراحات مكررة');
 });
+
+test('مخطط الملف: نهاية جوه المدى، وإعادة الإسناد مش رمز جديد، والمتغير مش حاوية', () => {
+	const text = [
+		'دالة بتنتهي():',
+		'    س = 1',
+		'    س = 2',
+		'نهاية',
+		'س = 3',
+		'اذا س > 1:',
+		'    جوه = 4',
+		'نهاية',
+	].join('\n') + '\n';
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, {}));
+	const document = fakeDocument(api, text, '/ws/نهاية.alif');
+	const result = providerOf(log, 'documentSymbol').provideDocumentSymbols(document);
+
+	const fn = result.find((symbol) => symbol.name === 'بتنتهي');
+	assert.ok(fn, 'الدالة مش موجودة في المخطط');
+	assert.equal(fn.range.end.line, 3, 'سطر نهاية مش جوه مدى الدالة');
+	assert.deepEqual(fn.children.map((child) => child.name), ['س'], 'إعادة الإسناد عملت رمز تاني');
+
+	const top = result.map((symbol) => symbol.name);
+	assert.equal(top.filter((name) => name === 'س').length, 1, 'المتغير العلوي اتكرر');
+	assert.ok(!fn.children.some((child) => child.name === 'جوه'), 'المتغير بقى حاوية للي بعده');
+});

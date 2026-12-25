@@ -355,7 +355,10 @@ function documentWords(document) {
 		return cached;
 	}
 	const text = document.getText();
-	const words = Array.from(new Set(text.match(WORD_PATTERN) || []));
+	// الفاصلة العربية والفاصلة المنقوطة وعلامة الاستفهام علامات ترقيم، فمش جزء من الكلمة
+	const words = Array.from(
+		new Set((text.match(WORD_PATTERN) || []).map((word) => word.replace(/[،؛؟]+$/u, '')))
+	).filter(Boolean);
 	const variables = new Set();
 	for (const line of text.split(/\r?\n/)) {
 		const match = /^([\u0600-\u06FFa-zA-Z_][\u0600-\u06FFa-zA-Z0-9_]*)\s*=/.exec(line.trim());
@@ -371,17 +374,103 @@ function documentWords(document) {
 	return result;
 }
 
+// ---------- الإكمال الأذكى ----------
+
+const LOCAL_SCORE = 900;
+const FILE_SCORE = 700;
+const KEYWORD_SCORE = 500;
+const WORD_SCORE = 400;
+// سقف مساهمة عدد الاستخدامات، عشان اسم مستخدم 500 مرة ما يغلبش الأقرب نطاقًا
+const USAGE_CAP = 90;
+
+// أول سطر من شرح الكلمة، للعمود اللي جنب الاقتراح
+function keywordSummary(keyword) {
+	const doc = DOCS[keyword] || '';
+	const first = doc.split('\n').find((line) => line.trim());
+	return first ? first.trim() : '';
+}
+
+// تعريفات الملف مع أسطرها، عشان نعرف الاسم اللي في نفس النطاق
+function documentDefinitions(lines) {
+	const definitions = new Map();
+	for (let i = 0; i < lines.length; i++) {
+		const trimmed = lines[i].trim();
+		if (!trimmed || trimmed.startsWith('#')) {
+			continue;
+		}
+		const match =
+			/^(?:دالة|صنف)\s+([\u0600-\u06FFa-zA-Z0-9_]+)/.exec(trimmed) || /^([\u0600-\u06FFa-zA-Z0-9_]+)\s*=(?!=)/.exec(trimmed);
+		if (!match) {
+			continue;
+		}
+		if (!definitions.has(match[1])) {
+			definitions.set(match[1], []);
+		}
+		definitions.get(match[1]).push(i);
+	}
+	return definitions;
+}
+
+// مدى البلوك اللي السطر جواه، من التزحزح
+function enclosingScope(lines, line) {
+	let cursor = Math.min(Math.max(line, 0), lines.length - 1);
+	while (cursor > 0 && (lines[cursor] || '').trim() === '') {
+		cursor--;
+	}
+	const indent = indentOf(lines[cursor] || '');
+	if (indent === 0) {
+		return { first: 0, last: lines.length - 1 };
+	}
+	let header = cursor - 1;
+	while (header >= 0 && ((lines[header] || '').trim() === '' || indentOf(lines[header]) >= indent)) {
+		header--;
+	}
+	if (header < 0) {
+		return { first: 0, last: lines.length - 1 };
+	}
+	const headerIndent = indentOf(lines[header]);
+	let last = header;
+	for (let i = header + 1; i < lines.length; i++) {
+		if ((lines[i] || '').trim() === '') {
+			continue;
+		}
+		if (indentOf(lines[i]) <= headerIndent) {
+			break;
+		}
+		last = i;
+	}
+	return { first: header + 1, last };
+}
+
+// عدد استخدامات الاسم في المشروع من الفهرس المقلوب، من غير أي مسح للمشروع
+function projectUsageOf(name) {
+	const entry = projectIndex.symbols.get(name);
+	if (!entry) {
+		return 0;
+	}
+	return Math.min(entry.references.length + entry.definitions.length, USAGE_CAP);
+}
+
 function registerWordCompletion() {
 	return vscode.languages.registerCompletionItemProvider('alif', {
-		provideCompletionItems(document) {
+		provideCompletionItems(document, position) {
 			const { words, variables } = documentWords(document);
-			const items = words.map((word) => {
-				const item = new vscode.CompletionItem(word, vscode.CompletionItemKind.Text);
-				if (variables.has(word)) {
-					item.kind = vscode.CompletionItemKind.Variable;
+			const lines = document.getText().split(/\r?\n/);
+			const definitions = documentDefinitions(lines);
+			const scope = enclosingScope(lines, position ? position.line : 0);
+			const inScope = (name) =>
+				(definitions.get(name) || []).some((line) => line >= scope.first && line <= scope.last);
+			const ranked = [];
+			for (const word of words) {
+				// الكلمة اللي ليها شرح في وثائق اللغة بتيجي من قايمة الكلمات تحت، مع شرحها
+				if (Object.prototype.hasOwnProperty.call(DOCS, word)) {
+					continue;
 				}
-				return item;
-			});
+				const kind = variables.has(word) ? vscode.CompletionItemKind.Variable : vscode.CompletionItemKind.Text;
+				const item = new vscode.CompletionItem(word, kind);
+				const base = inScope(word) ? LOCAL_SCORE : definitions.has(word) ? FILE_SCORE : WORD_SCORE;
+				ranked.push({ item, score: base + projectUsageOf(word) });
+			}
 			// كلمات اللغة نفسها، مش كلمات الملف بس
 			for (const keyword of Object.keys(DOCS)) {
 				if (/^[.\s]/.test(keyword) || /[+*/\\^=<>!]/.test(keyword)) {
@@ -389,9 +478,22 @@ function registerWordCompletion() {
 				}
 				const item = new vscode.CompletionItem(keyword, vscode.CompletionItemKind.Keyword);
 				item.documentation = new vscode.MarkdownString(DOCS[keyword]);
-				items.push(item);
+				item.detail = keywordSummary(keyword);
+				ranked.push({ item, score: KEYWORD_SCORE + projectUsageOf(keyword) });
 			}
-			return items;
+			ranked.sort((a, b) => {
+				if (b.score !== a.score) {
+					return b.score - a.score;
+				}
+				const left = String(a.item.label);
+				const right = String(b.item.label);
+				return left < right ? -1 : left > right ? 1 : 0;
+			});
+			// الترتيب اللي حسبناه هو اللي بيتعرض، مش ترتيب VS Code الافتراضي
+			ranked.forEach((entry, index) => {
+				entry.item.sortText = String(index).padStart(5, '0');
+			});
+			return ranked.map((entry) => entry.item);
 		},
 	});
 }

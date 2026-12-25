@@ -1552,3 +1552,38 @@ test('تلميحات أسماء المعاملات بتظهر عند الندا�
 		'التلميحات مش راجعة بعد ما الإعداد اتفتح تاني'
 	);
 });
+
+test('الإكمال بيرتّب بالأقرب نطاقًا والأكتر استخدامًا، وبيوري شرح الكلمة', async () => {
+	const files = {
+		'/ws/تاني.alif': 'كثير_الاستخدام()\nكثير_الاستخدام()\nكثير_الاستخدام()\nكثير_الاستخدام()\nكثير_الاستخدام()\n',
+	};
+	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	// الفهرس بيتبني أول ما أي provider بيتنادى، فبنبنيه من رموز مساحة العمل
+	await providerOf(log, 'workspaceSymbol').provideWorkspaceSymbols('');
+
+	const text = [
+		'محلي = 1',
+		'دالة غلاف ()',
+		'\tجوه_النطاق = 2',
+		'\tاطبع(جوه_النطاق)',
+		'\tاطبع(كثير_الاستخدام، قليل_الاستخدام، كلمة_عادية)',
+		'\t',
+	].join('\n');
+	const document = fakeDocument(api, text);
+	const items = providerOf(log, 'completion').provideCompletionItems(document, new api.Position(5, 1));
+	const labels = items.map((item) => String(item.label));
+	const at = (label) => labels.indexOf(label);
+
+	assert.ok(at('جوه_النطاق') !== -1, 'اسم النطاق مش موجود في الإكمال');
+	assert.ok(at('جوه_النطاق') < at('محلي'), 'اسم النطاق مش قبل اسم الملف');
+	assert.ok(at('محلي') < at('كلمة_عادية'), 'اسم معرّف في الملف مش قبل كلمة عادية');
+	assert.ok(
+		at('كثير_الاستخدام') < at('قليل_الاستخدام'),
+		'الاسم الأكتر استخدامًا في المشروع مش قبل الأقل'
+	);
+
+	// الترتيب اللي حسبناه هو اللي بيتعرض
+	const sortTexts = items.map((item) => String(item.sortText));
+	assert.deepEqual([...sortTexts].sort(), sortTexts, 'مفاتيح الترتيب مش تصاعدية');
+	assert.equal(new Set(labels).size, labels.length, 'فيه اقتراحات مكررة');
+});

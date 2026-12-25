@@ -12,6 +12,7 @@ on:
       - "language-configuration.json"
       - "CHANGELOG.md"
       - "README.md"
+      - "AGENTS.md"
       - "LICENSE"
       - "imgs/**"
       - ".vscodeignore"
@@ -24,6 +25,7 @@ on:
       - "language-configuration.json"
       - "CHANGELOG.md"
       - "README.md"
+      - "AGENTS.md"
       - "LICENSE"
       - "imgs/**"
       - ".vscodeignore"
@@ -93,9 +95,9 @@ jobs:
           done
 
           # ملفات التطوير وإعدادات نسخة ألف مش بتتنشر على المتاجر
-          if grep -qiE 'extension/(DEVELOPING\.md|app\.defaults\.json|test/)' /tmp/vsix.txt; then
+          if grep -qiE 'extension/(DEVELOPING\.md|AGENTS\.md|app\.defaults\.json|test/)' /tmp/vsix.txt; then
             echo "::error ::في ملف مستبعد بـ.vscodeignore اتحط في الـvsix"
-            grep -iE 'extension/(DEVELOPING\.md|app\.defaults\.json|test/)' /tmp/vsix.txt
+            grep -iE 'extension/(DEVELOPING\.md|AGENTS\.md|app\.defaults\.json|test/)' /tmp/vsix.txt
             exit 1
           fi
 

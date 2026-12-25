@@ -15,4 +15,5 @@ src/script/**
 src/style/**
 package-lock.json
 DEVELOPING.md
+AGENTS.md
 app.defaults.json

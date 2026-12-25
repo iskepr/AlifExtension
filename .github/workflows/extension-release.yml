@@ -1,0 +1,397 @@
+name: Alif Extension Release
+
+# إصدار تلقائي لإضافة ألف:
+# لو رقم الإصدار في package.json اتغيّر عن آخر tag (aliflang-v*)
+# يتعمل tag + GitHub Release بالـ.vsix، وتترفع الإضافة على Open VSX وVS Code Marketplace.
+#
+# المفاتيح بتتقرا من secrets ومش بتتحط في الكود:
+#   OVSX_PAT  = توكن open-vsx.org
+#   VSCE_PAT  = توكن Azure DevOps (Personal Access Token) لـVS Code Marketplace
+# لو مفتاح مش موجود، خطوة النشر بتتخطى بهدوء والـjob بينجح.
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "package.json"
+      - "CHANGELOG.md"
+      - "src/**"
+      - "language-configuration.json"
+      - ".github/workflows/extension-release.yml"
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: "تجاوز فحص تغيير رقم الإصدار وإنشاء إصدار جديد"
+        required: false
+        default: false
+        type: boolean
+      skip_marketplaces:
+        description: "تخطي النشر على Open VSX وVS Code Marketplace (الإصدار بس)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alif-extension-release
+  cancel-in-progress: false
+
+env:
+  EXT_DIR: "."
+  PACKAGE_FILE: "package.json"
+  CHANGELOG_FILE: "CHANGELOG.md"
+  TAG_PREFIX: "aliflang-v"
+  NODE_VERSION: "20"
+
+jobs:
+  # ====================================================
+  # 1. التحقق من الإصدار ومقارنته بأعلى Tag
+  # ====================================================
+  prepare:
+    name: Prepare, Validate & Resolve Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      publisher: ${{ steps.version.outputs.publisher }}
+      extension_name: ${{ steps.version.outputs.extension_name }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+      is_new_release: ${{ steps.version.outputs.is_new_release }}
+    steps:
+      - name: Checkout Code (Full History & Tags)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve Extension Version & Compare with Highest Tag
+        id: version
+        shell: bash
+        env:
+          LANG: C.UTF-8
+          LC_ALL: C.UTF-8
+        run: |
+          set -euo pipefail
+
+          VERSION="$(jq -r '.version // empty' "$PACKAGE_FILE")"
+          PUBLISHER="$(jq -r '.publisher // empty' "$PACKAGE_FILE")"
+          EXT_NAME="$(jq -r '.name // empty' "$PACKAGE_FILE")"
+
+          if [[ -z "$VERSION" || -z "$PUBLISHER" || -z "$EXT_NAME" ]]; then
+            echo "::error ::مش قادر أقرا version/publisher/name من $PACKAGE_FILE"
+            exit 1
+          fi
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error ::رقم الإصدار '$VERSION' مش SemVer صالح في $PACKAGE_FILE"
+            exit 1
+          fi
+
+          TAG="${TAG_PREFIX}${VERSION}"
+
+          IS_PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          LATEST_TAG="$(git tag --list "${TAG_PREFIX}*" --sort=-v:refname | head -n1 || true)"
+          LATEST_VER="${LATEST_TAG#${TAG_PREFIX}}"
+
+          IS_NEWER="$(python3 - "$VERSION" "$LATEST_VER" << 'PY'
+          import re, sys
+
+          def parse_ver(v):
+              if not v:
+                  return ((0, 0, 0), 1, "")
+              main, _, pre = v.partition("-")
+              nums = tuple(int(x) for x in re.findall(r"\d+", main)[:3])
+              nums = nums + (0,) * (3 - len(nums))
+              return (nums, 0 if pre else 1, pre)
+
+          cur, prev = sys.argv[1], sys.argv[2]
+          print("true" if (not prev or parse_ver(cur) > parse_ver(prev)) else "false")
+          PY
+          )"
+
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "publisher=${PUBLISHER}"
+            echo "extension_name=${EXT_NAME}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+          } >> "$GITHUB_OUTPUT"
+
+          if [[ "${{ github.ref }}" != "refs/heads/main" ]]; then
+            echo "is_new_release=false" >> "$GITHUB_OUTPUT"
+            echo "::notice ::الفرع مش main — تحقق بس، من غير إصدار."
+          elif [[ "${{ inputs.force_release }}" == "true" ]]; then
+            echo "is_new_release=true" >> "$GITHUB_OUTPUT"
+            echo "::notice ::force_release مفعّل لـ${TAG}."
+          elif git rev-parse "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "is_new_release=false" >> "$GITHUB_OUTPUT"
+            echo "::notice ::الإصدار ${TAG} متعمله tag قبل كده — مفيش إصدار جديد."
+          elif [[ "$IS_NEWER" == "true" ]]; then
+            echo "is_new_release=true" >> "$GITHUB_OUTPUT"
+            echo "::notice ::إصدار جديد ${TAG} أحدث من ${LATEST_TAG:-لا يوجد}."
+          else
+            echo "is_new_release=false" >> "$GITHUB_OUTPUT"
+            echo "::notice ::الإصدار ${VERSION} مش أحدث من ${LATEST_TAG:-لا يوجد} — مفيش إصدار جديد."
+          fi
+
+          {
+            echo "### فحص إصدار إضافة ألف"
+            echo "- **الإصدار الحالي:** \`${VERSION}\`"
+            echo "- **التاج المتوقع:** \`${TAG}\`"
+            echo "- **أعلى Tag موجود:** \`${LATEST_TAG:-لا يوجد}\`"
+            echo "- **أحدث من أعلى Tag:** \`${IS_NEWER}\`"
+            echo "- **نسخة تجريبية (Pre-release):** \`${IS_PRERELEASE}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ====================================================
+  # 2. اختبارات الإضافة قبل أي إصدار
+  # ====================================================
+  test:
+    name: Test the Extension
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Syntax Check
+        working-directory: ${{ env.EXT_DIR }}
+        run: node --check src/web.js
+
+      - name: Run Extension Tests
+        run: node --test test/*.test.mjs
+
+  # ====================================================
+  # 3. تغليف الـ.vsix
+  # ====================================================
+  package:
+    name: Package the VSIX
+    needs: [prepare, test]
+    if: needs.prepare.outputs.is_new_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Package
+        working-directory: ${{ env.EXT_DIR }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          OUT="$GITHUB_WORKSPACE/dist/aliflang-${{ needs.prepare.outputs.version }}.vsix"
+          npx --yes @vscode/vsce@3 package --no-dependencies --out "$OUT"
+          cd "$GITHUB_WORKSPACE/dist"
+          sha256sum "$(basename "$OUT")" > SHA256SUMS.txt
+          ls -lh
+
+      - name: Upload VSIX Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aliflang-release
+          path: dist/*
+          retention-days: 7
+
+  # ====================================================
+  # 4. GitHub Release + Tag
+  # ====================================================
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, package]
+    if: needs.prepare.outputs.is_new_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Code (for the changelog)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download VSIX
+        uses: actions/download-artifact@v4
+        with:
+          name: aliflang-release
+          path: dist
+
+      - name: Extract Changelog Section for Release
+        shell: bash
+        env:
+          LANG: C.UTF-8
+          LC_ALL: C.UTF-8
+          VER: ${{ needs.prepare.outputs.version }}
+          CUR_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+
+          awk -v ver="$VER" '
+            /^## / {
+              if (found) exit
+              if (index($0, "[" ver "]") > 0) { found = 1; next }
+            }
+            found { lines[n++] = $0 }
+            END {
+              while (n > 0 && (lines[n - 1] ~ /^[[:space:]]*$/ || lines[n - 1] == "---")) n--
+              for (i = 0; i < n; i++) print lines[i]
+            }
+          ' "${{ env.CHANGELOG_FILE }}" > /tmp/section.md
+
+          if [[ ! -s /tmp/section.md ]]; then
+            echo "::error ::مفيش قسم للإصدار ${VER} في ${{ env.CHANGELOG_FILE }} — اكتب التغييرات الأول"
+            exit 1
+          fi
+
+          PREV_TAG="$(git tag --list "${{ env.TAG_PREFIX }}*" --sort=-v:refname | grep -v "^${CUR_TAG}$" | head -n1 || true)"
+
+          {
+            echo "## إضافة ألف — الإصدار ${VER}"
+            echo ""
+            echo "**التثبيت:** نزّل ملف \`aliflang-${VER}.vsix\` من المرفقات، وبعدين:"
+            echo ""
+            echo '```'
+            echo "code --install-extension aliflang-${VER}.vsix"
+            echo '```'
+            echo ""
+            echo "أو من Open VSX: https://open-vsx.org/extension/${{ needs.prepare.outputs.publisher }}/${{ needs.prepare.outputs.extension_name }}"
+            echo ""
+            echo "### ما الجديد"
+            echo ""
+            cat /tmp/section.md
+            echo ""
+            echo "---"
+            echo ""
+            echo "الملفات مرفقة مع \`SHA256SUMS.txt\` للتحقق بعد التحميل."
+          } > release_notes.md
+
+          if [[ -n "$PREV_TAG" ]]; then
+            {
+              echo ""
+              echo "**التغييرات الكاملة:** https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${CUR_TAG}"
+            } >> release_notes.md
+          fi
+
+          echo "--- release_notes.md ---"
+          head -40 release_notes.md
+
+      - name: Create Tag & GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: "aliflang ${{ needs.prepare.outputs.version }}"
+          body_path: release_notes.md
+          draft: false
+          prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
+          generate_release_notes: false
+          files: |
+            dist/aliflang-${{ needs.prepare.outputs.version }}.vsix
+            dist/SHA256SUMS.txt
+
+  # ====================================================
+  # 5. Open VSX (يتخطى بهدوء لو OVSX_PAT مش موجود)
+  # ====================================================
+  publish_openvsx:
+    name: Publish to Open VSX
+    needs: [prepare, package, release]
+    if: needs.prepare.outputs.is_new_release == 'true' && inputs.skip_marketplaces != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Download VSIX
+        uses: actions/download-artifact@v4
+        with:
+          name: aliflang-release
+          path: dist
+
+      - name: Publish to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+          PUBLISHER: ${{ needs.prepare.outputs.publisher }}
+          EXT_NAME: ${{ needs.prepare.outputs.extension_name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${OVSX_PAT:-}" ]]; then
+            echo "::notice ::الـsecret OVSX_PAT مش موجود — تخطي النشر على Open VSX."
+            exit 0
+          fi
+
+          CODE="$(curl -s -o /dev/null -w '%{http_code}' "https://open-vsx.org/api/${PUBLISHER}/${EXT_NAME}/${VERSION}")"
+          if [[ "$CODE" == "200" ]]; then
+            echo "::notice ::الإصدار ${VERSION} موجود بالفعل على Open VSX — مفيش حاجة تتنشر."
+            exit 0
+          fi
+
+          npx --yes ovsx@latest publish dist/*.vsix --pat "$OVSX_PAT"
+          echo "اتنشر على Open VSX: https://open-vsx.org/extension/${PUBLISHER}/${EXT_NAME}"
+
+  # ====================================================
+  # 6. VS Code Marketplace (يتخطى بهدوء لو VSCE_PAT مش موجود)
+  # ====================================================
+  publish_marketplace:
+    name: Publish to VS Code Marketplace
+    needs: [prepare, package, release]
+    if: needs.prepare.outputs.is_new_release == 'true' && inputs.skip_marketplaces != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Download VSIX
+        uses: actions/download-artifact@v4
+        with:
+          name: aliflang-release
+          path: dist
+
+      - name: Publish to VS Code Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          PUBLISHER: ${{ needs.prepare.outputs.publisher }}
+          EXT_NAME: ${{ needs.prepare.outputs.extension_name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${VSCE_PAT:-}" ]]; then
+            echo "::notice ::الـsecret VSCE_PAT مش موجود — تخطي النشر على VS Code Marketplace."
+            exit 0
+          fi
+
+          PUBLISHED="$(curl -sS -X POST 'https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery' \
+            -H 'Content-Type: application/json' \
+            -H 'Accept: application/json;api-version=7.2-preview.1' \
+            -d "{\"filters\":[{\"criteria\":[{\"filterType\":7,\"value\":\"${PUBLISHER}.${EXT_NAME}\"}]}],\"flags\":914}" \
+            | jq -r --arg v "$VERSION" '[(.results[0].extensions // [])[].versions[]?.version] | index($v) != null')"
+          if [[ "$PUBLISHED" == "true" ]]; then
+            echo "::notice ::الإصدار ${VERSION} موجود بالفعل على VS Code Marketplace — مفيش حاجة تتنشر."
+            exit 0
+          fi
+
+          npx --yes @vscode/vsce@3 publish --packagePath dist/*.vsix --pat "$VSCE_PAT"
+          echo "اتنشر على VS Code Marketplace: https://marketplace.visualstudio.com/items?itemName=${PUBLISHER}.${EXT_NAME}"

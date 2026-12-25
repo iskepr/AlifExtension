@@ -1,143 +1,250 @@
 {
-    "name": "aliflang",
-    "displayName": "الف",
-    "publisher": "skepr",
-    "description": "إضافة للغة الف مُنظمة للشفرة و مُشغلة لها و تختصر وقت الكتابة",
-    "version": "0.6.7",
-    "icon": "imgs/AlifLogo.png",
-    "main": "src/extension.js",
-    "engines": {
-        "vscode": "^1.50.0"
-    },
-    "activationEvents": [
-        "onDebug"
-    ],
-    "keywords": [
-        "alif",
-        "aliflang",
-        "الف",
-        "arabic",
-        "ar",
-        "arabic programming language",
-        "rtl"
-    ],
-    "categories": [
-        "Programming Languages",
-        "Snippets",
-        "Formatters",
-        "Debuggers",
-        "Linters",
-        "Themes"
-    ],
-    "contributes": {
-        "commands": [
-            {
-                "command": "alif.runCode",
-                "title": "تشغيل الف",
-                "icon": "$(run)"
-            },
-            {
-                "command": "rtl-alif.rtl",
-                "title": "من اليمين لليسار",
-                "icon": "$(debug-step-over)"
-            }
-        ],
-        "iconThemes": [
-            {
-                "id": "alif",
-                "label": "Alif Icons",
-                "path": "src/fileIcons.json"
-            }
-        ],
-        "themes": [
-            {
-                "label": "ثيم الف الليلي",
-                "uiTheme": "vs-dark",
-                "path": "./src/themes/AlifDark.json"
-            }
-        ],
-        "languages": [
-            {
-                "id": "alif",
-                "aliases": [
-                    "Alif",
-                    "aliflib",
-                    "الف"
-                ],
-                "extensions": [
-                    ".alif",
-                    ".aliflib",
-                    ".الف"
-                ],
-                "configuration": "./language-configuration.json"
-            }
-        ],
-        "grammars": [
-            {
-                "language": "alif",
-                "scopeName": "source.alif",
-                "path": "./src/syntaxes/alif.tmLanguage.json"
-            }
-        ],
-        "keybindings": [
-            {
-                "command": "alif.runCode",
-                "key": "alt+shift+r",
-                "mac": "alt+shift+r",
-                "when": "editorLangId == alif"
-            }
-        ],
-        "menus": {
-            "editor/title/run": [
-                {
-                    "command": "alif.runCode",
-                    "when": "editorLangId == alif",
-                    "group": "0_run"
-                }
-            ],
-            "editor/context": [
-                {
-                    "command": "alif.runCode",
-                    "when": "editorLangId == alif",
-                    "group": "0_run"
-                }
-            ],
-            "editor/title": [
-                {
-                    "command": "rtl-alif.rtl",
-                    "when": "editorLangId == alif",
-                    "group": "0_alif"
-                }
-            ]
-        },
-        "snippets": [
-            {
-                "language": "alif",
-                "path": "./src/snippets/alif.json"
-            }
-        ],
-        "configurationDefaults": {
-            "[alif]": {
-                "editor.minimap.enabled": false
-            }
-        },
-        "alif.previewScripts": [
-            "./src/script/preview.js"
-        ]
-    },
-    "scripts": {
-        "lint": "eslint .",
-        "pretest": "npm run lint",
-        "test": "vscode-test"
-    },
-    "repository": {
-        "type": "git",
-        "url": "https://github.com/iskepr/AlifExtension.git"
-    },
-    "dependencies": {
-        "sudo-prompt": "^9.2.1"
-    },
-    "devDependencies": {
-        "@vscode/vsce": "^3.6.0"
+  "name": "aliflang",
+  "displayName": "Alif: لغة الف (Arabic programming language)",
+  "description": "Alif (الف) language support: syntax highlighting, hover docs, completion, signature help, formatting, diagnostics, snippets, a dark theme, file icons and a right-to-left preview. لغة برمجة عربية.",
+  "publisher": "skepr",
+  "version": "0.9.2",
+  "license": "MIT",
+  "icon": "imgs/icon.png",
+  "homepage": "https://aliflang.org",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/instinct-skepr/alif-vscode-web.git",
+    "directory": "extensions/alif"
+  },
+  "bugs": {
+    "url": "https://github.com/instinct-skepr/alif-vscode-web/issues"
+  },
+  "main": "./src/web.js",
+  "browser": "./src/web.js",
+  "engines": {
+    "vscode": "^1.55.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Formatters",
+    "Themes"
+  ],
+  "keywords": [
+    "alif",
+    "aliflang",
+    "الف",
+    "arabic",
+    "arabic programming language",
+    "rtl",
+    "right-to-left",
+    "bidi",
+    "ar"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": true,
+    "untrustedWorkspaces": {
+      "supported": true
     }
+  },
+  "activationEvents": [
+    "onLanguage:alif",
+    "onCommand:alif.runCode",
+    "onCommand:alif.stopRun",
+    "onCommand:alif.openSample",
+    "onCommand:alif.previewRtl",
+    "onCommand:alif.formatDocument",
+    "onCommand:rtl-alif.rtl",
+    "onStartupFinished",
+    "onCommand:alif.toggleRtlText"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "alif.runCode",
+        "title": "تشغيل الملف",
+        "category": "Alif",
+        "icon": "$(play)"
+      },
+      {
+        "command": "alif.stopRun",
+        "title": "إيقاف التشغيل",
+        "category": "Alif",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "alif.previewRtl",
+        "title": "معاينة من اليمين لليسار",
+        "category": "Alif",
+        "icon": "$(preview)"
+      },
+      {
+        "command": "rtl-alif.rtl",
+        "title": "تبديل اتجاه النص",
+        "category": "Alif",
+        "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "alif.formatDocument",
+        "title": "نسّق الملف",
+        "category": "Alif",
+        "icon": "$(wand)"
+      },
+      {
+        "command": "alif.openSample",
+        "title": "افتح مثال",
+        "category": "Alif"
+      },
+      {
+        "command": "alif.toggleRtlText",
+        "title": "تشغيل/إيقاف اتجاه النص من اليمين",
+        "category": "Alif"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "alif.runCode",
+        "key": "alt+shift+r",
+        "mac": "alt+shift+r",
+        "when": "editorLangId == alif"
+      },
+      {
+        "command": "alif.stopRun",
+        "key": "alt+shift+s",
+        "mac": "alt+shift+s",
+        "when": "editorLangId == alif && alif.running"
+      },
+      {
+        "command": "alif.previewRtl",
+        "key": "alt+shift+p",
+        "mac": "alt+shift+p",
+        "when": "editorLangId == alif"
+      },
+      {
+        "command": "alif.openSample",
+        "key": "alt+shift+a",
+        "mac": "alt+shift+a"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "alif.runCode",
+          "when": "editorLangId == alif",
+          "group": "0_alif@1"
+        },
+        {
+          "command": "alif.stopRun",
+          "when": "editorLangId == alif && alif.running",
+          "group": "0_alif@2"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "alif.previewRtl",
+          "when": "editorLangId == alif",
+          "group": "navigation@1"
+        },
+        {
+          "command": "rtl-alif.rtl",
+          "when": "editorLangId == alif",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "alif.runCode",
+          "when": "editorLangId == alif",
+          "group": "alif@1"
+        },
+        {
+          "command": "alif.formatDocument",
+          "when": "editorLangId == alif",
+          "group": "alif@2"
+        },
+        {
+          "command": "alif.previewRtl",
+          "when": "editorLangId == alif",
+          "group": "alif@3"
+        }
+      ]
+    },
+    "iconThemes": [
+      {
+        "id": "alif",
+        "label": "Alif Icons",
+        "path": "./src/fileIcons.json"
+      }
+    ],
+    "themes": [
+      {
+        "label": "ثيم الف الليلي",
+        "uiTheme": "vs-dark",
+        "path": "./src/themes/AlifDark.json"
+      }
+    ],
+    "languages": [
+      {
+        "id": "alif",
+        "aliases": [
+          "Alif",
+          "aliflib",
+          "الف"
+        ],
+        "extensions": [
+          ".alif",
+          ".aliflib",
+          ".الف"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "alif",
+        "scopeName": "source.alif",
+        "path": "./src/syntaxes/alif.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "alif",
+        "path": "./src/snippets/alif.json"
+      }
+    ],
+    "configuration": {
+      "title": "Alif",
+      "properties": {
+        "alif.interpreterPath": {
+          "type": "string",
+          "default": "alif",
+          "scope": "machine-overridable",
+          "markdownDescription": "مسار مفسّر الف. الافتراضي `alif` يعني إنه موجود في `PATH`. بيتستخدم في أمر \"تشغيل الملف\" على الديسكتوب بس."
+        },
+        "alif.rtlText": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "يعرض كل سطر فيه عربي من اليمين للشمال في المحرر العادي (من غير نسخة ألف المعدّلة). السطور اللاتينية تفضل زي ما هي. في نسخة ألف المعدّلة الخيار ده بيتجاهل نفسه لأن المحرر بيعمل الاتجاه بنفسه."
+        },
+        "alif.rtlTextAllFiles": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "يفرض اتجاه النص على أي ملف، مش ملفات `.alif` بس."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[alif]": {
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true,
+        "editor.formatOnSave": true,
+        "editor.minimap.enabled": false,
+        "editor.quickSuggestions": {
+          "strings": "on"
+        },
+        "editor.fontFamily": "'MiSans Arabic', 'DejaVu Sans Mono', 'Noto Sans Mono', 'Liberation Mono', Consolas, 'Courier New', monospace",
+        "editor.unicodeHighlight.ambiguousCharacters": false,
+        "editor.unicodeHighlight.nonBasicASCII": false,
+        "editor.unicodeHighlight.invisibleCharacters": false,
+        "editor.rtlAutoDetect": true,
+        "editor.rtlGutter": true
+      }
+    }
+  }
 }

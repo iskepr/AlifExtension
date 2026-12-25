@@ -1,0 +1,225 @@
+// اختبارات إضافة ألف. بتشتغل بـ`node --test` من غير أي مكتبات.
+//
+// الفكرة: الإضافة ملف CommonJS واحد بيتحمّل في المتصفح بـ`new Function(...)`،
+// فالاختبار بيحمّله بنفس الطريقة دي مع بديل لوحدة `vscode`، وبيتأكد إن كل حاجة
+// المانيفست بيعلنها بتتسجل فعلًا لما الإضافة تشتغل.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { createVscode } from './vscode-stub.mjs';
+
+const EXT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const read = (...parts) => readFileSync(join(EXT_DIR, ...parts), 'utf8');
+const pkg = JSON.parse(read('package.json'));
+const contributes = pkg.contributes || {};
+
+const SOURCE = read('src', 'web.js');
+
+function loadExtension(vscodeApi) {
+	const factory = new Function('module', 'exports', 'require', SOURCE);
+	const mod = { exports: {} };
+	const fakeRequire = (id) => {
+		if (id === 'vscode') return vscodeApi;
+		throw new Error("Cannot load module '" + id + "'");
+	};
+	factory(mod, mod.exports, fakeRequire);
+	return mod.exports;
+}
+
+function activate() {
+	const { api, log } = createVscode();
+	const extension = loadExtension(api);
+	const context = {
+		subscriptions: [],
+		extensionUri: api.Uri.file(EXT_DIR),
+		extensionPath: EXT_DIR,
+		globalState: { get: () => undefined, update: () => undefined, keys: () => [] },
+		workspaceState: { get: () => undefined, update: () => undefined, keys: () => [] },
+		secrets: { get: async () => undefined, store: async () => {}, delete: async () => {} },
+		asAbsolutePath: (relative) => join(EXT_DIR, relative),
+		extensionMode: 3,
+	};
+	extension.activate(context);
+	return { extension, context, log };
+}
+
+test('المانيفست فيه الحقول اللي المتاجر بتطلبها', () => {
+	for (const field of ['name', 'displayName', 'description', 'version', 'publisher', 'license', 'engines', 'repository']) {
+		assert.ok(pkg[field], 'المانيفست ناقصه ' + field);
+	}
+	assert.match(pkg.version, /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/, 'رقم الإصدار مش SemVer');
+	assert.match(pkg.publisher, /^[a-z0-9][a-z0-9-]*$/, 'اسم الناشر لازم يكون حروف صغيرة وأرقام');
+	assert.match(pkg.name, /^[a-z0-9][a-z0-9-]*$/, 'اسم الإضافة لازم يكون حروف صغيرة وأرقام');
+	assert.ok(pkg.engines.vscode, 'المانيفست ناقصه engines.vscode');
+	assert.ok(existsSync(join(EXT_DIR, 'README.md')), 'مفيش README.md');
+	assert.ok(existsSync(join(EXT_DIR, 'CHANGELOG.md')), 'مفيش CHANGELOG.md');
+	assert.ok(existsSync(join(EXT_DIR, 'LICENSE')), 'مفيش LICENSE');
+});
+
+test('كل ملف بيشاور عليه المانيفست موجود فعلًا', () => {
+	const referenced = new Set();
+
+	for (const language of contributes.languages || []) {
+		if (language.configuration) referenced.add(language.configuration);
+	}
+	for (const grammar of contributes.grammars || []) referenced.add(grammar.path);
+	for (const snippet of contributes.snippets || []) referenced.add(snippet.path);
+	for (const theme of contributes.themes || []) referenced.add(theme.path);
+	for (const iconTheme of contributes.iconThemes || []) referenced.add(iconTheme.path);
+	if (contributes.configuration && contributes.configuration.path) referenced.add(contributes.configuration.path);
+	if (pkg.icon) referenced.add(pkg.icon);
+	if (pkg.main) referenced.add(pkg.main);
+	if (pkg.browser) referenced.add(pkg.browser);
+
+	assert.ok(referenced.size > 0, 'المانيفست مش بيشاور على أي ملف');
+	for (const relative of referenced) {
+		const path = join(EXT_DIR, relative);
+		assert.ok(existsSync(path), 'الملف ' + relative + ' مش موجود');
+	}
+});
+
+test('الإضافة ملف واحد بيتحمّل زي ما VS Code بيحمّله', () => {
+	assert.equal(pkg.main, pkg.browser, 'النسخة اللي على المتاجر والنسخة اللي في المتصفح لازم يكونوا نفس الملف');
+	assert.equal(pkg.main, './src/web.js');
+
+	const extension = loadExtension(createVscode().api);
+	assert.equal(typeof extension.activate, 'function', 'مفيش activate');
+	assert.equal(typeof extension.deactivate, 'function', 'مفيش deactivate');
+});
+
+test('web.js من غير import/export ومن غير APIs بتاعة Node', () => {
+	assert.doesNotMatch(SOURCE, /^\s*import\s/m, 'import مش شغال في web worker بتاع الإضافة');
+	assert.doesNotMatch(SOURCE, /^\s*export\s/m, 'export مش شغال في web worker بتاع الإضافة');
+
+	const required = [...SOURCE.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)].map((match) => match[1]);
+	const allowed = new Set(['vscode', 'child_process']);
+	for (const id of required) {
+		assert.ok(allowed.has(id), 'require(\'' + id + '\') مش مسموح في الإضافة');
+	}
+
+	// child_process بيتطلب جوّه try، عشان المتصفح ما ينكسرش
+	const guarded = SOURCE.match(/try\s*\{[^}]*require\(\s*['"]child_process['"]\s*\)/s);
+	assert.ok(guarded, 'require(child_process) لازم يكون جوّه try');
+});
+
+test('الإضافة بتشتغل وبتسجّل كل الأوامر المعلنة', () => {
+	const { log } = activate();
+	const declared = (contributes.commands || []).map((command) => command.command);
+	const registered = log.commands.map((command) => command.id);
+
+	assert.ok(declared.length > 0, 'المانيفست مش معلن أي أمر');
+	for (const id of declared) {
+		assert.ok(registered.includes(id), 'الأمر ' + id + ' معلن في المانيفست ومش متسجّل وقت التفعيل');
+	}
+
+	const duplicates = registered.filter((id, index) => registered.indexOf(id) !== index);
+	assert.deepEqual(duplicates, [], 'أوامر اتسجلت أكتر من مرة');
+});
+
+test('الإضافة بتسجّل الـproviders واللغة اللي المانيفست بيعلنها', () => {
+	const { log } = activate();
+	const languageId = (contributes.languages || [])[0].id;
+
+	const kinds = log.providers.map((provider) => provider.kind);
+	for (const kind of ['hover', 'signatureHelp', 'formatting', 'completion']) {
+		assert.ok(kinds.includes(kind), 'مفيش provider من نوع ' + kind);
+	}
+
+	for (const provider of log.providers) {
+		assert.equal(provider.selector, languageId, 'الـprovider ' + provider.kind + ' مش مربوط بلغة ' + languageId);
+	}
+
+	assert.ok(log.diagnostics.length >= 1, 'مفيش diagnostic collection');
+	assert.equal(log.diagnostics[0].name, languageId, 'اسم التشخيصات مش اسم اللغة');
+	assert.ok(log.statusBar.length >= 1, 'مفيش شريط حالة');
+});
+
+test('كل أمر في menus وkeybindings وactivationEvents معلن', () => {
+	const declared = new Set((contributes.commands || []).map((command) => command.command));
+
+	for (const [menu, items] of Object.entries(contributes.menus || {})) {
+		for (const item of items) {
+			assert.ok(declared.has(item.command), 'الأمر ' + item.command + ' في menus/' + menu + ' مش معلن');
+		}
+	}
+
+	for (const keybinding of contributes.keybindings || []) {
+		assert.ok(declared.has(keybinding.command), 'الأمر ' + keybinding.command + ' في keybindings مش معلن');
+	}
+
+	for (const event of pkg.activationEvents || []) {
+		if (event.startsWith('onCommand:')) {
+			const id = event.slice('onCommand:'.length);
+			assert.ok(declared.has(id), 'الحدث ' + event + ' بيشاور على أمر مش معلن');
+		}
+		if (event.startsWith('onLanguage:')) {
+			const ids = (contributes.languages || []).map((language) => language.id);
+			assert.ok(ids.includes(event.slice('onLanguage:'.length)), 'الحدث ' + event + ' بيشاور على لغة مش معلنة');
+		}
+	}
+});
+
+test('قواعد اللغة (tmLanguage) سليمة', () => {
+	const grammarEntry = (contributes.grammars || [])[0];
+	assert.ok(grammarEntry, 'مفيش grammar معلنة');
+	const grammar = JSON.parse(read(grammarEntry.path));
+
+	assert.equal(grammar.scopeName, grammarEntry.scopeName, 'scopeName في المانيفست مش زي اللي في ملف القواعد');
+	assert.match(grammar.scopeName, /^source\.[a-z0-9]+$/, 'scopeName مش بالشكل الصح');
+	assert.ok(Array.isArray(grammar.patterns) && grammar.patterns.length > 0, 'مفيش patterns في القواعد');
+
+	const languageIds = (contributes.languages || []).map((language) => language.id);
+	assert.ok(languageIds.includes(grammarEntry.language), 'القواعد مربوطة بلغة مش معلنة');
+});
+
+test('الـsnippets سليمة', () => {
+	const snippetEntry = (contributes.snippets || [])[0];
+	assert.ok(snippetEntry, 'مفيش snippets معلنة');
+	const snippets = JSON.parse(read(snippetEntry.path));
+
+	const names = Object.keys(snippets);
+	assert.ok(names.length > 0, 'ملف الـsnippets فاضي');
+	for (const name of names) {
+		const snippet = snippets[name];
+		assert.ok(snippet.prefix, 'الـsnippet ' + name + ' ناقصه prefix');
+		assert.ok(snippet.body, 'الـsnippet ' + name + ' ناقصه body');
+		const body = Array.isArray(snippet.body) ? snippet.body.join('\n') : String(snippet.body);
+		assert.ok(body.trim().length > 0, 'الـsnippet ' + name + ' فاضي');
+	}
+});
+
+test('الثيم فيه ألوان صالحة', () => {
+	const themeEntry = (contributes.themes || [])[0];
+	assert.ok(themeEntry, 'مفيش ثيم معلن');
+	const theme = JSON.parse(read(themeEntry.path));
+
+	assert.ok(theme.colors && Object.keys(theme.colors).length > 0, 'الثيم مفيهوش colors');
+	for (const [key, value] of Object.entries(theme.colors)) {
+		assert.match(String(value), /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)$/, 'اللون ' + key + ' مش صالح: ' + value);
+	}
+	for (const token of theme.tokenColors || []) {
+		if (token.settings && token.settings.foreground) {
+			assert.match(token.settings.foreground, /^#[0-9a-fA-F]{3,8}$/, 'لون في tokenColors مش صالح');
+		}
+	}
+});
+
+test('CHANGELOG فيه قسم للإصدار الحالي', () => {
+	const changelog = read('CHANGELOG.md');
+	assert.match(changelog, /^# Changelog/m, 'الـCHANGELOG مش ماشي على Keep a Changelog');
+	assert.match(changelog, /^## \[Unreleased\]/m, 'مفيش قسم [Unreleased]');
+
+	const escaped = pkg.version.replace(/\./g, '\\.');
+	const pattern = new RegExp('^## \\[' + escaped + '\\] - \\d{4}-\\d{2}-\\d{2}', 'm');
+	assert.match(changelog, pattern, 'مفيش قسم للإصدار ' + pkg.version + ' في CHANGELOG.md — لازم يتكتب قبل الإصدار');
+});
+
+test('deactivate بينضف من غير ما يرمي', () => {
+	const { extension, context } = activate();
+	assert.doesNotThrow(() => extension.deactivate());
+	assert.ok(context.subscriptions.length > 0, 'الإضافة مسجلتش أي حاجة في subscriptions');
+});

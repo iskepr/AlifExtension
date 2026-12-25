@@ -260,6 +260,10 @@ export function createVscode() {
 				log.providers.push({ kind: 'codeLens', selector, provider });
 				return disposable();
 			},
+			registerDocumentHighlightProvider: (selector, provider) => {
+				log.providers.push({ kind: 'documentHighlight', selector, provider });
+				return disposable();
+			},
 			registerDocumentSymbolProvider: (selector, provider) => {
 				log.providers.push({ kind: 'documentSymbol', selector, provider });
 				return disposable();
@@ -460,6 +464,15 @@ export function createVscode() {
 			constructor(uri, range) {
 				this.uri = uri;
 				this.range = range;
+			}
+		},
+
+		DocumentHighlightKind: { Text: 0, Read: 1, Write: 2 },
+
+		DocumentHighlight: class DocumentHighlight {
+			constructor(range, kind) {
+				this.range = range;
+				this.kind = kind;
 			}
 		},
 

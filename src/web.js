@@ -1411,6 +1411,40 @@ function documentSymbols(document) {
 	return symbols;
 }
 
+// ---------- تظليل الظهورات ----------
+
+function registerDocumentHighlightProvider() {
+	return vscode.languages.registerDocumentHighlightProvider('alif', {
+		provideDocumentHighlights(document, position) {
+			const wordRange = document.getWordRangeAtPosition(position, WORD_AT_POSITION);
+			if (!wordRange) {
+				return [];
+			}
+			const word = document.getText(wordRange);
+			if (!word) {
+				return [];
+			}
+			try {
+				const highlights = [];
+				for (const occurrence of codeOccurrences(document)) {
+					if (occurrence.word !== word) {
+						continue;
+					}
+					highlights.push(
+						new vscode.DocumentHighlight(
+							new vscode.Range(occurrence.line, occurrence.start, occurrence.line, occurrence.end),
+							vscode.DocumentHighlightKind.Text
+						)
+					);
+				}
+				return highlights;
+			} catch (error) {
+				return [];
+			}
+		}
+	});
+}
+
 function registerDocumentSymbolProvider() {
 	return vscode.languages.registerDocumentSymbolProvider('alif', {
 		provideDocumentSymbols(document) {
@@ -2070,6 +2104,9 @@ function registerStatusBar(context) {
 function activate(context) {
 	context.subscriptions.push(registerHoverProvider(context));
 	// كل تسجيل بيتأكد إن الـAPI موجودة، عشان النسخ القديمة تفضل شغالة بباقي الميزات
+	if (typeof vscode.languages.registerDocumentHighlightProvider === 'function') {
+		context.subscriptions.push(registerDocumentHighlightProvider());
+	}
 	if (typeof vscode.languages.registerDocumentSymbolProvider === 'function') {
 		context.subscriptions.push(registerDocumentSymbolProvider());
 	}

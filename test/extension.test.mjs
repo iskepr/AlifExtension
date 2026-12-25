@@ -1182,6 +1182,7 @@ test('خط الأساس: كل أمر في المانيفست متسجل، ومف
 		[
 			'completion',
 			'definition',
+			'documentHighlight',
 			'documentSymbol',
 			'formatting',
 			'hover',
@@ -1270,4 +1271,30 @@ test('خط الأساس: شريط الحالة والتنسيق زي ما هما
 	const edits = providerOf(log, 'formatting').provideDocumentFormattingEdits(messy);
 	assert.equal(edits.length, 1, 'التنسيق مش راجع تعديل واحد');
 	assert.equal(edits[0].newText, 'س = 1\n\nص = 2\n', 'ناتج التنسيق اتغير');
+});
+
+test('تظليل الظهورات بيلاقي كل ظهورات الاسم في الملف', async () => {
+	const text = [
+		'س = 5',
+		'ص = س + 1',
+		'اطبع("س = 10")  # س في تعليق',
+		'دالة جمع(س):',
+		'    ارجع س',
+	].join('\n') + '\n';
+	const files = { '/ws/تظليل.alif': text };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const highlight = providerOf(log, 'documentHighlight');
+	const document = fakeDocument(api, text, '/ws/تظليل.alif');
+
+	const found = highlight.provideDocumentHighlights(document, { line: 1, character: 5 });
+	const lines = found.map((item) => item.range.start.line);
+	assert.deepEqual(lines, [0, 1, 3, 4], 'الظهورات غلط أو داخلة نص وتعليق');
+	assert.ok(found.every((item) => item.kind === api.DocumentHighlightKind.Text), 'نوع التظليل غلط');
+	assert.deepEqual(
+		{ start: found[0].range.start.character, end: found[0].range.end.character },
+		{ start: 0, end: 1 },
+		'مدى التظليل غلط'
+	);
+
 });

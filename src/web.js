@@ -1473,7 +1473,8 @@ function startsWithKeyword(line, keywords) {
 }
 
 function indentOf(line) {
-	return line.length - line.trimStart().length;
+	// trimStart اتضافت في Chrome 66، وأقل نسخة معلنة 58، فبنستخدم تعبير نمطي بدالها
+	return line.length - line.replace(/^[ \t]+/, '').length;
 }
 
 function computeDiagnostics(document) {

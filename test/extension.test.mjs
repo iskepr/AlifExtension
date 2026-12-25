@@ -1142,25 +1142,28 @@ test('مخطط الملف بيرجّع الدوال والأصناف والمت�
 // ولا optional chaining ولا nullish coalescing ولا أي API اتضافت بعد Chrome 58.
 test('الملف اللي بيتشحن ما فيهوش صيغة ولا API أحدث من أقل نسخة معلنة', () => {
 	const source = read('src/web.js');
+	// كل مدخل: [تعبير نمطي، وصف، أقل نسخة]. أي واحدة بتخلي الملف ما يتحللش أو يرمي على Chrome 58.
 	const forbidden = [
-		['\\p{', 'Unicode property escapes (Chrome 64)'],
-		['(?<=', 'lookbehind (Chrome 62)'],
-		['(?<!', 'negative lookbehind (Chrome 62)'],
-		['(?<', 'named capture groups (Chrome 64)'],
-		['?.', 'optional chaining (Chrome 80)'],
-		['??', 'nullish coalescing (Chrome 80)'],
-		['||=', 'logical assignment (Chrome 85)'],
-		['&&=', 'logical assignment (Chrome 85)'],
-		['globalThis', 'globalThis (Chrome 71)'],
-		['replaceAll(', 'String.replaceAll (Chrome 85)'],
-		['Object.fromEntries', 'Object.fromEntries (Chrome 73)'],
-		['Object.hasOwn', 'Object.hasOwn (Chrome 93)'],
-		['structuredClone', 'structuredClone (Chrome 98)'],
-		['allSettled', 'Promise.allSettled (Chrome 76)'],
-		['flatMap(', 'Array.flatMap (Chrome 69)']
+		[/\\p\{/, 'Unicode property escapes', '64'],
+		[/\(\?<=|\(\?<!/, 'lookbehind', '62'],
+		[/\(\?</, 'named capture groups', '64'],
+		[/\?\./, 'optional chaining', '80'],
+		[/\?\?/, 'nullish coalescing', '80'],
+		[/\|\|=|&&=|\?\?=/, 'logical assignment', '85'],
+		[/\.trimStart\s*\(|\.trimEnd\s*\(/, 'String.trimStart/trimEnd', '66'],
+		[/\.at\(\s*-?\d/, 'Array.at', '92'],
+		[/\.replaceAll\s*\(/, 'String.replaceAll', '85'],
+		[/\.findLast(Index)?\s*\(/, 'Array.findLast/findLastIndex', '97'],
+		[/\.flat(Map)?\s*\(/, 'Array.flat/flatMap', '69'],
+		[/\bmatchAll\s*\(/, 'String.matchAll', '73'],
+		[/\bglobalThis\b/, 'globalThis', '71'],
+		[/Object\.fromEntries/, 'Object.fromEntries', '73'],
+		[/Object\.hasOwn/, 'Object.hasOwn', '93'],
+		[/\bstructuredClone\b/, 'structuredClone', '98'],
+		[/allSettled\s*\(/, 'Promise.allSettled', '76']
 	];
-	for (const [pattern, label] of forbidden) {
-		assert.equal(source.includes(pattern), false, 'الملف اللي بيتشحن فيه ' + label + ' (' + pattern + ')');
+	for (const [pattern, label, chrome] of forbidden) {
+		assert.equal(pattern.test(source), false, 'الملف اللي بيتشحن فيه ' + label + ' (Chrome ' + chrome + ')');
 	}
 	assert.doesNotThrow(() => new Function(source), 'الملف مش بيتحلل');
 });

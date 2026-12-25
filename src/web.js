@@ -1930,6 +1930,185 @@ function registerRenameProvider() {
 	});
 }
 
+
+// ---------- تسلسل النداء ----------
+
+const CALL_HIERARCHY_LIMIT = 100;
+
+// أقرب تعريف دالة فوق السطر (أو السطر نفسه) وبنفس النطاق أو أوسع
+function enclosingFunctionOf(lines, line) {
+	const target = Math.min(Math.max(line, 0), lines.length - 1);
+	const baseIndent = indentOf(lines[target] || '');
+	for (let i = target; i >= 0; i--) {
+		const match = /^(\s*)دالة\s+([\u0600-\u06FFa-zA-Z0-9_]+)/.exec(lines[i]);
+		if (!match) {
+			continue;
+		}
+		if (i === target || indentOf(lines[i]) <= baseIndent) {
+			return { name: match[2], line: i, indent: indentOf(lines[i]) };
+		}
+	}
+	return null;
+}
+
+function callHierarchyItem(name, uri, line, start, end) {
+	const range = new vscode.Range(line, start, line, end);
+	const selection = new vscode.Range(line, start, line, end);
+	if (typeof vscode.CallHierarchyItem === 'function') {
+		return new vscode.CallHierarchyItem(vscode.SymbolKind.Function, name, '', uri, range, selection);
+	}
+	return { name, kind: vscode.SymbolKind.Function, detail: '', uri, range, selectionRange: selection };
+}
+
+// نص الملف محفوظ عشان ما يتقراش مرتين في نفس الطلب
+const hierarchyTextCache = new Map();
+
+async function textOfUri(uri) {
+	const key = uri.toString();
+	if (hierarchyTextCache.has(key)) {
+		return hierarchyTextCache.get(key);
+	}
+	const text = await safeRead(uri);
+	hierarchyTextCache.set(key, text);
+	return text;
+}
+
+function isCallSite(maskedLine, endCharacter) {
+	return leadingTrim(maskedLine.slice(endCharacter)).startsWith('(');
+}
+
+function registerCallHierarchyProvider() {
+	return vscode.languages.registerCallHierarchyProvider('alif', {
+		async prepareCallHierarchy(document, position) {
+			try {
+				const wordRange = document.getWordRangeAtPosition(position, WORD_AT_POSITION);
+				if (!wordRange) {
+					return null;
+				}
+				const word = document.getText(wordRange);
+				await ensureProjectIndex();
+				refreshDocument(document);
+				const entry = projectIndex.symbols.get(word);
+				if (!entry || !entry.definitions.length) {
+					return null;
+				}
+				const self = document.uri.toString();
+				const definition =
+					entry.definitions.find((location) => location.uri.toString() === self) || entry.definitions[0];
+				return [
+					callHierarchyItem(
+						word,
+						definition.uri,
+						definition.range.start.line,
+						definition.range.start.character,
+						definition.range.end.character
+					)
+				];
+			} catch (error) {
+				return null;
+			}
+		},
+
+		async provideCallHierarchyIncomingCalls(item) {
+			try {
+				await ensureProjectIndex();
+				const entry = projectIndex.symbols.get(item.name);
+				if (!entry) {
+					return [];
+				}
+				const groups = new Map();
+				for (const location of entry.references) {
+					const text = await textOfUri(location.uri);
+					if (text === null) {
+						continue;
+					}
+					const lines = text.split(/\r?\n/);
+					const lineText = lines[location.range.start.line];
+					if (lineText === undefined) {
+						continue;
+					}
+					const maskedLine = maskCode(lineText);
+					// سطر التعريف مش نداء، حتى لو الاسم بعده قوس
+					if (leadingTrim(maskedLine).startsWith('دالة ' + item.name)) {
+						continue;
+					}
+					if (!isCallSite(maskedLine, location.range.end.character)) {
+						continue;
+					}
+					const host = enclosingFunctionOf(lines, location.range.start.line);
+					const key = location.uri.toString() + ':' + (host ? host.line : -1);
+					if (!groups.has(key)) {
+						groups.set(key, {
+							item: callHierarchyItem(
+								host ? host.name : item.name,
+								location.uri,
+								host ? host.line : location.range.start.line,
+								host ? indentOf(lines[host.line]) : location.range.start.character,
+								host
+									? indentOf(lines[host.line]) + host.name.length
+									: location.range.end.character
+							),
+							fromRanges: []
+						});
+					}
+					groups.get(key).fromRanges.push(location.range);
+					if (groups.size >= CALL_HIERARCHY_LIMIT) {
+						break;
+					}
+				}
+				return [...groups.values()];
+			} catch (error) {
+				return [];
+			}
+		},
+		async provideCallHierarchyOutgoingCalls(item) {
+			try {
+				await ensureProjectIndex();
+				const text = await textOfUri(item.uri);
+				if (text === null) {
+					return [];
+				}
+				const lines = text.split(/\r?\n/);
+				const first = item.range.start.line;
+				const last = Math.min(blockEndLine(lines, first), lines.length - 1);
+				const found = new Map();
+				for (let i = first; i <= last; i++) {
+					const masked = maskCode(lines[i]);
+					const pattern = /([\u0600-\u06FFa-zA-Z0-9_]+)\s*\(/g;
+					let match;
+					while ((match = pattern.exec(masked)) !== null) {
+						const name = match[1];
+						const entry = projectIndex.symbols.get(name);
+						if (!entry || !entry.definitions.length || name === item.name) {
+							continue;
+						}
+						const definition = entry.definitions[0];
+						if (!found.has(name)) {
+							found.set(name, {
+								item: callHierarchyItem(
+									name,
+									definition.uri,
+									definition.range.start.line,
+									definition.range.start.character,
+									definition.range.end.character
+								),
+								fromRanges: []
+							});
+						}
+						found.get(name).fromRanges.push(new vscode.Range(i, match.index, i, match.index + name.length));
+						if (found.size >= CALL_HIERARCHY_LIMIT) {
+							break;
+						}
+					}
+				}
+				return [...found.values()];
+			} catch (error) {
+				return [];
+			}
+		}
+	});
+}
+
 // ---------- رموز مساحة العمل ----------
 
 const WORKSPACE_SYMBOL_LIMIT = 200;
@@ -3020,6 +3199,9 @@ function activate(context) {
 	}
 	if (typeof vscode.languages.registerWorkspaceSymbolProvider === 'function') {
 		context.subscriptions.push(registerWorkspaceSymbolProvider());
+	}
+	if (typeof vscode.languages.registerCallHierarchyProvider === 'function') {
+		context.subscriptions.push(registerCallHierarchyProvider());
 	}
 	if (typeof vscode.languages.registerDocumentHighlightProvider === 'function') {
 		context.subscriptions.push(registerDocumentHighlightProvider());

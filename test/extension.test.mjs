@@ -1253,6 +1253,7 @@ test('خط الأساس: كل أمر في المانيفست متسجل، ومف
 	assert.deepEqual(
 		kinds,
 		[
+			'callHierarchy',
 			'codeActions',
 			'completion',
 			'definition',
@@ -1750,4 +1751,28 @@ test('تنسيق أثناء الكتابة بيصلّح السطر عند الق
 	assert.equal(editsAt(0, ')')[0].newText, 'اطبع(س)', 'القوس مش بينضّف السطر');
 	assert.equal(editsAt(1, ':')[0].newText, 'دالة أ (س):', 'النقطتين مش بينضّفوا السطر');
 	assert.deepEqual(editsAt(0, 'س'), [], 'التنسيق اشتغل على حرف مش من المشغّلات');
+});
+
+test('تسلسل النداء: مين بينادي الدالة ومين بتنادي', async () => {
+	const files = {
+		'/ws/أ/مكتبة.alif': 'دالة مساعدة (س)\n    ارجع س\n\nدالة رئيسية (س)\n    مساعدة(س)\n    اطبع(س)\n',
+		'/ws/ب/مستخدم.alif': 'من أ.مكتبة استورد رئيسية\n\nدالة غلاف ()\n    رئيسية(1)\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	await providerOf(log, 'workspaceSymbol').provideWorkspaceSymbols('');
+	const provider = providerOf(log, 'callHierarchy');
+
+	const library = fakeDocument(api, files['/ws/أ/مكتبة.alif'], '/ws/أ/مكتبة.alif');
+	const prepared = await provider.prepareCallHierarchy(library, new api.Position(0, 7));
+	assert.ok(prepared && prepared.length === 1, 'مفيش عنصر تسلسل نداء للدالة');
+	assert.equal(prepared[0].name, 'مساعدة', 'اسم العنصر غلط');
+
+	const incoming = await provider.provideCallHierarchyIncomingCalls(prepared[0]);
+	assert.equal(incoming.length, 1, 'عدد اللي بينادوا الدالة غلط');
+	assert.equal(incoming[0].item.name, 'رئيسية', 'اللي بينادي الدالة غلط');
+
+	const main = await provider.prepareCallHierarchy(library, new api.Position(3, 7));
+	const outgoing = await provider.provideCallHierarchyOutgoingCalls(main[0]);
+	assert.deepEqual(outgoing.map((call) => call.item.name), ['مساعدة'], 'اللي الدالة بتناديه غلط');
 });

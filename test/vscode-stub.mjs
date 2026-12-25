@@ -288,6 +288,10 @@ export function createVscode() {
 				log.providers.push({ kind: 'references', selector, provider });
 				return disposable();
 			},
+			registerCallHierarchyProvider: (selector, provider) => {
+				log.providers.push({ kind: 'callHierarchy', selector, provider });
+				return disposable();
+			},
 			registerOnTypeFormattingEditProvider: (selector, provider, firstTrigger, moreTriggers) => {
 				log.providers.push({ kind: 'onTypeFormatting', selector, provider, triggers: [firstTrigger].concat(moreTriggers || []) });
 				return disposable();
@@ -363,6 +367,17 @@ export function createVscode() {
 			compareTo(other) {
 				if (this.line !== other.line) return this.line - other.line;
 				return this.character - other.character;
+			}
+		},
+
+		CallHierarchyItem: class CallHierarchyItem {
+			constructor(kind, name, detail, uri, range, selectionRange) {
+				this.kind = kind;
+				this.name = name;
+				this.detail = detail;
+				this.uri = uri;
+				this.range = range;
+				this.selectionRange = selectionRange;
 			}
 		},
 

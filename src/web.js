@@ -1427,6 +1427,146 @@ function documentSymbols(document) {
 
 // ---------- تظليل الظهورات ----------
 
+// ---------- إجراءات الكود ----------
+
+// المسار النقطي من جذر المشروع لملف، من غير امتداد
+function importSpecFor(fromUri, targetUri) {
+	const root = workspaceRootUri(fromUri);
+	if (!root) {
+		return null;
+	}
+	const rootPath = String(root.path || '').replace(/\/+$/, '');
+	const targetPath = String(targetUri.path || '');
+	if (!targetPath.startsWith(rootPath + '/')) {
+		return null;
+	}
+	let relative = targetPath.slice(rootPath.length + 1);
+	for (const suffix of PROJECT_SUFFIXES) {
+		if (relative.endsWith(suffix)) {
+			relative = relative.slice(0, -suffix.length);
+			break;
+		}
+	}
+	return relative.split('/').join('.');
+}
+
+// إجراء سريع: استيراد اسم معرّف في ملف تاني
+function missingImportAction(document, word) {
+	const entry = projectIndex.symbols.get(word);
+	if (!entry || !entry.definitions.length) {
+		return null;
+	}
+	const self = document.uri.toString();
+	const target = entry.definitions.find((location) => location.uri.toString() !== self);
+	if (!target) {
+		return null;
+	}
+	const spec = importSpecFor(document.uri, target.uri);
+	if (!spec) {
+		return null;
+	}
+	const moduleName = spec.split('.').pop();
+	const statement = moduleName === word ? `استورد ${spec}` : `من ${spec} استورد ${word}`;
+	const action = new vscode.CodeAction(`استورد ${word}`, vscode.CodeActionKind.QuickFix);
+	action.edit = new vscode.WorkspaceEdit();
+	action.edit.insert(document.uri, new vscode.Position(0, 0), statement + '\n');
+	return action;
+}
+
+// إجراءات سريعة: شيل الاستيرادات اللي الاسم بتاعها مش مستخدم في الملف
+function unusedImportActions(document) {
+	const occurrences = codeOccurrences(document);
+	const actions = [];
+	for (const entry of importsFor(document)) {
+		const local = importedLocalName(entry);
+		const line = entry.at ? entry.at.line : -1;
+		if (!local || line < 0) {
+			continue;
+		}
+		const used = occurrences.some((occurrence) => occurrence.word === local && occurrence.line !== line);
+		if (used) {
+			continue;
+		}
+		const action = new vscode.CodeAction(
+			`شيل الاستيراد غير المستخدم: ${local}`,
+			vscode.CodeActionKind.QuickFix
+		);
+		action.edit = new vscode.WorkspaceEdit();
+		action.edit.delete(document.uri, new vscode.Range(line, 0, line + 1, 0));
+		actions.push(action);
+	}
+	return actions;
+}
+
+// إجراء: رتّب سطور الاستيراد اللي في أول الملف
+function organizeImportsAction(document) {
+	const lines = document.getText().split(/\r?\n/);
+	const importLines = [];
+	for (let i = 0; i < lines.length; i++) {
+		const masked = maskCode(lines[i]).trim();
+		if (!masked) {
+			continue;
+		}
+		if (/^(استورد|من)(\s|$)/.test(masked)) {
+			importLines.push(i);
+			continue;
+		}
+		break;
+	}
+	if (importLines.length < 2) {
+		return null;
+	}
+	const current = importLines.map((line) => lines[line]);
+	const sorted = current.slice().sort((a, b) => a.localeCompare(b, 'ar'));
+	if (sorted.every((line, index) => line === current[index])) {
+		return null;
+	}
+	const action = new vscode.CodeAction('رتّب الاستيرادات', vscode.CodeActionKind.SourceOrganizeImports);
+	action.edit = new vscode.WorkspaceEdit();
+	importLines.forEach((line, index) => {
+		action.edit.replace(document.uri, new vscode.Range(line, 0, line, lines[line].length), sorted[index]);
+	});
+	return action;
+}
+
+function registerCodeActionsProvider() {
+	return vscode.languages.registerCodeActionsProvider(
+		'alif',
+		{
+			async provideCodeActions(document, range) {
+				try {
+					await ensureProjectIndex();
+					refreshDocument(document);
+					const actions = [];
+					const wordRange = document.getWordRangeAtPosition(range.start, WORD_AT_POSITION);
+					if (wordRange) {
+						const word = document.getText(wordRange);
+						const entry = projectIndex.symbols.get(word);
+						const self = document.uri.toString();
+						const definedHere =
+							entry && entry.definitions.some((location) => location.uri.toString() === self);
+						if (word && !definedHere) {
+							const action = missingImportAction(document, word);
+							if (action) {
+								actions.push(action);
+							}
+						}
+					}
+					actions.push(...unusedImportActions(document));
+					const organize = organizeImportsAction(document);
+					if (organize) {
+						actions.push(organize);
+					}
+					return actions;
+				} catch (error) {
+					return [];
+				}
+			}
+		},
+		{ providedCodeActionKinds: [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.SourceOrganizeImports] }
+	);
+}
+
 // ---------- إعادة التسمية ----------
 
 const NAME_PATTERN = /^[\u0600-\u06FFa-zA-Z_][\u0600-\u06FFa-zA-Z0-9_]*$/;
@@ -2218,6 +2358,9 @@ function registerStatusBar(context) {
 function activate(context) {
 	context.subscriptions.push(registerHoverProvider(context));
 	// كل تسجيل بيتأكد إن الـAPI موجودة، عشان النسخ القديمة تفضل شغالة بباقي الميزات
+	if (typeof vscode.languages.registerCodeActionsProvider === 'function') {
+		context.subscriptions.push(registerCodeActionsProvider());
+	}
 	if (typeof vscode.languages.registerRenameProvider === 'function') {
 		context.subscriptions.push(registerRenameProvider());
 	}

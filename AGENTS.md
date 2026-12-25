@@ -99,7 +99,7 @@ JavaScript عادي (CommonJS)، بلا TypeScript وبلا خطوة بناء. �
 
 ## الاختبارات
 
-- التشغيل: `node --test test/*.test.mjs`. العدد الحالي 44 اختبارًا.
+- التشغيل: `node --test test/*.test.mjs`. العدد الحالي 45 اختبارًا.
 - `test/vscode-stub.mjs` بديل لوحدة `vscode`: أي واجهة جديدة تستخدمها في `src/web.js` يجب أن تُضاف إلى البديل، وإلا فشلت الاختبارات.
 - الاختبارات تقرأ `package.json` و`src/web.js` و`CHANGELOG.md` من الجذر. ملفات `test/*.alif` و`*.aliflib` و`test/hi.html` عينات للتجربة اليدوية، ولا تُقرأ من الاختبارات، فحدّثها بنفسك عند تغيير سلوك التنسيق.
 

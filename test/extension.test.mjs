@@ -1186,6 +1186,7 @@ test('خط الأساس: كل أمر في المانيفست متسجل، ومف
 	assert.deepEqual(
 		kinds,
 		[
+			'codeActions',
 			'completion',
 			'definition',
 			'documentHighlight',
@@ -1378,5 +1379,54 @@ test('إعادة التسمية بتغير الاسم في كل المشروع �
 		localEdit.edits.map((item) => item.range.start.line).sort(),
 		[0, 1],
 		'إعادة تسمية المتغير المحلي مش مغطية كل الظهورات'
+	);
+});
+
+test('إجراءات الكود: استيراد ناقص، استيراد غير مستخدم، وترتيب الاستيرادات', async () => {
+	const files = {
+		'/ws/أ/حزمة.alif': 'دالة ترحيب():\n    اطبع("مرحبا")\n',
+		'/ws/أ/مستخدم.alif': 'ترحيب()\n',
+		'/ws/أ/زايد.alif': 'استورد أ.حزمة\nاستورد الرياضيات\nحزمة()\n',
+		'/ws/أ/مبعتر.alif': 'استورد الرياضيات\nاستورد أ.حزمة\nس = 1\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const actions = providerOf(log, 'codeActions');
+
+	// استيراد ناقص: اسم معرّف في ملف تاني
+	const user = fakeDocument(api, files['/ws/أ/مستخدم.alif'], '/ws/أ/مستخدم.alif');
+	const missing = await actions.provideCodeActions(user, new api.Range(0, 0, 0, 5));
+	const importAction = missing.find((action) => action.title === 'استورد ترحيب');
+	assert.ok(importAction, 'مفيش إجراء استيراد للاسم الناقص');
+	assert.equal(importAction.kind, api.CodeActionKind.QuickFix, 'نوع إجراء الاستيراد غلط');
+	assert.deepEqual(
+		importAction.edit.edits.map((item) => item.newText),
+		['من أ.حزمة استورد ترحيب\n'],
+		'نص الاستيراد المقترح غلط'
+	);
+
+	// استيراد غير مستخدم
+	const extra = fakeDocument(api, files['/ws/أ/زايد.alif'], '/ws/أ/زايد.alif');
+	const unused = await actions.provideCodeActions(extra, new api.Range(2, 0, 2, 3));
+	const unusedTitles = unused.map((action) => action.title);
+	assert.ok(
+		unusedTitles.some((title) => title.includes('الرياضيات')),
+		'مفيش إجراء لحذف استيراد غير مستخدم'
+	);
+	assert.ok(
+		!unusedTitles.some((title) => title.includes('حزمة')),
+		'الاستيراد المستخدم اتعرض للحذف'
+	);
+
+	// ترتيب الاستيرادات
+	const messy = fakeDocument(api, files['/ws/أ/مبعتر.alif'], '/ws/أ/مبعتر.alif');
+	const organize = (await actions.provideCodeActions(messy, new api.Range(0, 0, 0, 0))).find(
+		(action) => action.kind === api.CodeActionKind.SourceOrganizeImports
+	);
+	assert.ok(organize, 'مفيش إجراء ترتيب الاستيرادات');
+	assert.deepEqual(
+		organize.edit.edits.map((item) => item.newText),
+		['استورد أ.حزمة', 'استورد الرياضيات'],
+		'ترتيب الاستيرادات غلط'
 	);
 });

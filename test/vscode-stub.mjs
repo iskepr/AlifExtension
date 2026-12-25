@@ -585,6 +585,27 @@ export function createVscode() {
 			delete: (range) => ({ range }),
 		},
 
+		CodeActionKind: {
+			Empty: '',
+			QuickFix: 'quickfix',
+			Refactor: 'refactor',
+			RefactorExtract: 'refactor.extract',
+			RefactorInline: 'refactor.inline',
+			RefactorRewrite: 'refactor.rewrite',
+			Source: 'source',
+			SourceOrganizeImports: 'source.organizeImports',
+			SourceFixAll: 'source.fixAll',
+		},
+
+		CodeAction: class CodeAction {
+			constructor(title, kind) {
+				this.title = title;
+				this.kind = kind;
+				this.edit = undefined;
+				this.diagnostics = [];
+			}
+		},
+
 		WorkspaceEdit: class WorkspaceEdit {
 			constructor() {
 				this.edits = [];
@@ -595,7 +616,9 @@ export function createVscode() {
 			insert(uri, position, newText) {
 				this.edits.push({ uri, position, newText, insert: true });
 			}
-			delete() {}
+			delete(uri, range) {
+				this.edits.push({ uri, range, deleted: true });
+			}
 		},
 
 		ThemeColor: class ThemeColor {

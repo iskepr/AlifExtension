@@ -48,6 +48,7 @@ export function createVscode() {
 		terminals: [],
 		opened: [],
 		handlers: {},
+		notices: [],
 		unknown: [],
 	};
 
@@ -80,8 +81,8 @@ export function createVscode() {
 			activeTextEditor: undefined,
 			visibleTextEditors: [],
 			terminals: [],
-			showInformationMessage: async () => undefined,
-			showWarningMessage: async () => undefined,
+			showInformationMessage: async (message) => record(log.notices, { kind: 'info', message }),
+			showWarningMessage: async (message) => record(log.notices, { kind: 'warning', message }),
 			showErrorMessage: async () => undefined,
 			showQuickPick: async () => undefined,
 			showInputBox: async () => undefined,
@@ -207,7 +208,10 @@ export function createVscode() {
 			},
 			onDidCloseTextDocument: () => record(log.listeners, 'onDidCloseTextDocument'),
 			onDidSaveTextDocument: () => record(log.listeners, 'onDidSaveTextDocument'),
-			onDidChangeConfiguration: () => record(log.listeners, 'onDidChangeConfiguration'),
+			onDidChangeConfiguration: (callback) => {
+				log.handlers.configChanged = callback;
+				return record(log.listeners, 'onDidChangeConfiguration');
+			},
 			onDidChangeWorkspaceFolders: () => record(log.listeners, 'onDidChangeWorkspaceFolders'),
 		},
 

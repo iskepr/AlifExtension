@@ -31,8 +31,11 @@ function loadExtension(vscodeApi, extraModules = {}) {
 	return mod.exports;
 }
 
-function activate(extraModules = {}) {
+function activate(extraModules = {}, setup) {
 	const { api, log } = createVscode();
+	if (setup) {
+		setup(api);
+	}
 	const extension = loadExtension(api, extraModules);
 	const context = {
 		subscriptions: [],
@@ -56,6 +59,7 @@ test('المانيفست فيه الحقول اللي المتاجر بتطلب�
 	assert.match(pkg.publisher, /^[a-z0-9][a-z0-9-]*$/, 'اسم الناشر لازم يكون حروف صغيرة وأرقام');
 	assert.match(pkg.name, /^[a-z0-9][a-z0-9-]*$/, 'اسم الإضافة لازم يكون حروف صغيرة وأرقام');
 	assert.ok(pkg.engines.vscode, 'المانيفست ناقصه engines.vscode');
+	assert.match(pkg.engines.vscode, /^\^1\.\d+\.\d+$/, 'engines.vscode لازم يكون بصيغة ^1.x.y');
 	assert.ok(existsSync(join(EXT_DIR, 'README.md')), 'مفيش README.md');
 	assert.ok(existsSync(join(EXT_DIR, 'CHANGELOG.md')), 'مفيش CHANGELOG.md');
 	assert.ok(existsSync(join(EXT_DIR, 'LICENSE')), 'مفيش LICENSE');
@@ -144,10 +148,11 @@ test('الإضافة بتسجّل الـproviders واللغة اللي الما
 
 test('تشغيل الملف بيمشي على المسار الصح، والمثال اللي بيفتحه صالح', async () => {
 	const probes = [];
+	let versionOutput = 'alif 0.9.2\n';
 	const fakeChild = {
 		spawnSync: (name, args, options) => {
 			probes.push({ name, args, options });
-			return { error: null };
+			return { error: null, stdout: versionOutput };
 		},
 	};
 	const { log, api } = activate({ child_process: fakeChild });
@@ -164,8 +169,20 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 		},
 	};
 
+	// شريط الحالة: إصدار ألف من المفسّر المحلي، وبيتحدث مع تغيير مسار المفسّر
+	const bar = log.statusBar[0];
+	const interpreterChanged = () => log.handlers.configChanged({ affectsConfiguration: (key) => key === 'alif.interpreterPath' });
+	interpreterChanged();
+	assert.match(bar.text, /0\.9\.2/, 'شريط الحالة مش بيعرض إصدار ألف من المفسّر المحلي');
+	assert.match(bar.tooltip, /alif/, 'tooltip شريط الحالة مش بيقول الإصدار جاي منين');
+	versionOutput = 'alif 0.9.3\n';
+	interpreterChanged();
+	assert.match(bar.text, /0\.9\.3/, 'شريط الحالة مش بيتحدث لما مسار المفسّر يتغير');
+	versionOutput = 'alif 0.9.2\n';
+
 	// ديسكتوب: مفسّر محلي في تيرمنال، والمسار مقتبس صح
 	api.env.uiKind = api.UIKind.Desktop;
+	probes.length = 0;
 	await command('alif.runCode')();
 	assert.equal(probes.length, 1, 'المفسّر اتفحصش');
 	assert.equal(probes[0].name, 'alif', 'المفسّر الأول لازم يكون اللي في الإعداد');
@@ -179,10 +196,21 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	await command('alif.runCode')();
 	assert.equal(log.terminals.length, 2, 'التيرمنال المتقفل اتعاد استخدامه');
 
-	// مجلد مش موثوق: مفيش تشغيل خالص
+	// مجلد مش موثوق: مفيش تشغيل خالص، وتحذير بيوضّح السبب
 	api.workspace.isTrusted = false;
+	const sentBefore = log.terminals[1].sent.length;
 	await command('alif.runCode')();
 	assert.equal(log.terminals.length, 2, 'الإضافة شغّلت كود في مجلد مش موثوق');
+	assert.equal(log.terminals[1].sent.length, sentBefore, 'أمر اتزرع في التيرمنال في مجلد مش موثوق');
+	assert.match(log.notices.at(-1).message, /مش موثوق/, 'مفيش تحذير في مجلد مش موثوق');
+
+	// نسخة VS Code أقدم من 1.56: مفيش `workspace.isTrusted`، فتتعتبر غير موثوقة (مش العكس)
+	delete api.workspace.isTrusted;
+	const sentBeforeOld = log.terminals[1].sent.length;
+	await command('alif.runCode')();
+	assert.equal(log.terminals.length, 2, 'من غير workspace.isTrusted الإضافة شغّلت كود على إن المجلد موثوق');
+	assert.equal(log.terminals[1].sent.length, sentBeforeOld, 'أمر اتزرع في التيرمنال من غير فحص ثقة');
+	assert.match(log.notices.at(-1).message, /1\.56/, 'رسالة النسخة القديمة مش بتوضّح إن VS Code قديم');
 	api.workspace.isTrusted = true;
 
 	// متصفح: مفيش تيرمنال، والناتج في لوحة "الف"
@@ -201,6 +229,53 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 		log.outputs[0].lines.join('\n'),
 		/WebSocket/,
 		'رسالة غياب WebSocket مش ظاهرة للمستخدم'
+	);
+
+	// بيئة ويب من أول التفعيل: مفيش قراءة إصدار محلي، وأول اتصال بالسيرفر بيعرض «الف · سيرفر»
+	const web = activate({ child_process: fakeChild }, (webApi) => {
+		webApi.env.uiKind = webApi.UIKind.Web;
+	});
+	web.api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/w.alif', toString: () => 'file:///tmp/w.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اطبع("مرحبا")',
+			save: async () => true,
+		},
+	};
+	const webCommand = (id) => web.log.commands.find((entry) => entry.id === id).callback;
+	assert.equal(web.log.statusBar[0].text, '', 'شريط الحالة اتعرض قبل ما يبقى فيه إصدار معروف');
+	class FakeSocket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) {
+					this.onopen();
+				}
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	const realSocket = globalThis.WebSocket;
+	globalThis.WebSocket = FakeSocket;
+	try {
+		await webCommand('alif.runCode')();
+	} finally {
+		globalThis.WebSocket = realSocket;
+	}
+	assert.match(
+		web.log.statusBar[0].text,
+		/الف · سيرفر/,
+		'شريط الحالة مش بيعرض مصدر الإصدار بعد أول اتصال بالسيرفر'
 	);
 
 	// فاتحة بلوك بالنقطتين (زي المقاطع) لازم تتعرّف عليها التشخيصات
@@ -299,7 +374,8 @@ test('الثيم فيه ألوان صالحة', () => {
 
 test('CHANGELOG فيه قسم للإصدار الحالي', () => {
 	const changelog = read('CHANGELOG.md');
-	assert.match(changelog, /^# سجل التغييرات/m, 'الـCHANGELOG لازم يبدأ بعنوان عربي واحد');
+	const firstLine = changelog.split(/\r?\n/, 1)[0].trim();
+	assert.equal(firstLine, '# سجل التغييرات', 'أول سطر في CHANGELOG.md لازم يكون عنوان «# سجل التغييرات» نفسه');
 	assert.match(changelog, /^## \[Unreleased\]/m, 'مفيش قسم [Unreleased]');
 
 	const escaped = pkg.version.replace(/\./g, '\\.');

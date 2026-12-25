@@ -18,7 +18,7 @@
   "main": "./src/web.js",
   "browser": "./src/web.js",
   "engines": {
-    "vscode": "^1.55.0"
+    "vscode": "^1.46.0"
   },
   "categories": [
     "Programming Languages",
@@ -33,9 +33,6 @@
     "arabic",
     "arabic programming language",
     "لغة برمجة عربية",
-    "rtl",
-    "right-to-left",
-    "bidi",
     "ar"
   ],
   "capabilities": {
@@ -50,11 +47,8 @@
     "onCommand:alif.runCode",
     "onCommand:alif.stopRun",
     "onCommand:alif.openSample",
-    "onCommand:alif.previewRtl",
     "onCommand:alif.formatDocument",
-    "onCommand:rtl-alif.rtl",
-    "onStartupFinished",
-    "onCommand:alif.toggleRtlText"
+    "onStartupFinished"
   ],
   "contributes": {
     "commands": [
@@ -71,18 +65,6 @@
         "icon": "$(debug-stop)"
       },
       {
-        "command": "alif.previewRtl",
-        "title": "معاينة من اليمين لليسار",
-        "category": "Alif",
-        "icon": "$(preview)"
-      },
-      {
-        "command": "rtl-alif.rtl",
-        "title": "تبديل اتجاه النص",
-        "category": "Alif",
-        "icon": "$(arrow-swap)"
-      },
-      {
         "command": "alif.formatDocument",
         "title": "نسّق الملف",
         "category": "Alif",
@@ -91,11 +73,6 @@
       {
         "command": "alif.openSample",
         "title": "افتح مثال",
-        "category": "Alif"
-      },
-      {
-        "command": "alif.toggleRtlText",
-        "title": "تشغيل/إيقاف اتجاه النص من اليمين",
         "category": "Alif"
       }
     ],
@@ -111,12 +88,6 @@
         "key": "alt+shift+s",
         "mac": "alt+shift+s",
         "when": "editorLangId == alif && alif.running"
-      },
-      {
-        "command": "alif.previewRtl",
-        "key": "alt+shift+p",
-        "mac": "alt+shift+p",
-        "when": "editorLangId == alif"
       },
       {
         "command": "alif.openSample",
@@ -137,18 +108,6 @@
           "group": "0_alif@2"
         }
       ],
-      "editor/title": [
-        {
-          "command": "alif.previewRtl",
-          "when": "editorLangId == alif",
-          "group": "navigation@1"
-        },
-        {
-          "command": "rtl-alif.rtl",
-          "when": "editorLangId == alif",
-          "group": "navigation@2"
-        }
-      ],
       "editor/context": [
         {
           "command": "alif.runCode",
@@ -159,11 +118,6 @@
           "command": "alif.formatDocument",
           "when": "editorLangId == alif",
           "group": "alif@2"
-        },
-        {
-          "command": "alif.previewRtl",
-          "when": "editorLangId == alif",
-          "group": "alif@3"
         }
       ]
     },
@@ -218,16 +172,6 @@
           "default": "alif",
           "scope": "machine-overridable",
           "markdownDescription": "مسار مفسّر الف. الافتراضي `alif` يعني إنه موجود في `PATH`. بيتستخدم في أمر \"تشغيل الملف\" على الديسكتوب بس."
-        },
-        "alif.rtlText": {
-          "type": "boolean",
-          "default": true,
-          "markdownDescription": "يعرض كل سطر فيه عربي من اليمين للشمال في المحرر العادي (من غير نسخة ألف المعدّلة). السطور اللاتينية تفضل زي ما هي. في نسخة ألف المعدّلة الخيار ده بيتجاهل نفسه لأن المحرر بيعمل الاتجاه بنفسه."
-        },
-        "alif.rtlTextAllFiles": {
-          "type": "boolean",
-          "default": false,
-          "markdownDescription": "يفرض اتجاه النص على أي ملف، مش ملفات `.alif` بس."
         }
       }
     },
@@ -243,9 +187,7 @@
         "editor.fontFamily": "'MiSans Arabic', 'DejaVu Sans Mono', 'Noto Sans Mono', 'Liberation Mono', Consolas, 'Courier New', monospace",
         "editor.unicodeHighlight.ambiguousCharacters": false,
         "editor.unicodeHighlight.nonBasicASCII": false,
-        "editor.unicodeHighlight.invisibleCharacters": false,
-        "editor.rtlAutoDetect": true,
-        "editor.rtlGutter": true
+        "editor.unicodeHighlight.invisibleCharacters": false
       }
     }
   }

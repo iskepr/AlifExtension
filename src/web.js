@@ -8,8 +8,6 @@
 
 const vscode = require('vscode');
 
-const RTL_SETTING = 'rtlAutoDetect';
-const RTL_NOTICE_KEY = 'alif.rtlNoticeShown';
 
 // ---------- أدوات مشتركة ----------
 
@@ -18,19 +16,20 @@ function isWeb() {
 	return !!(vscode.env && vscode.env.uiKind === vscode.UIKind.Web);
 }
 
+// `workspace.isTrusted` اتضاف في VS Code 1.56. على أي نسخة أقدم الخاصية مش موجودة،
+// فبنعتبر المجلد غير موثوق بدل ما نفترض العكس، والتشغيل بيقف ويطلب تحديث VS Code.
+function isWorkspaceTrusted() {
+	const trusted = vscode.workspace ? vscode.workspace.isTrusted : undefined;
+	return trusted === true;
+}
+
+function hasWorkspaceTrustApi() {
+	return !!vscode.workspace && typeof vscode.workspace.isTrusted === 'boolean';
+}
+
 function activeEditor() {
 	const editor = vscode.window.activeTextEditor;
 	return editor && editor.document.languageId === 'alif' ? editor : undefined;
-}
-
-// الخيار مسجل لو المحرر مبني بالباتش: ساعتها له قيمة افتراضية منطقية
-function rtlSupported(uri) {
-	const inspect = vscode.workspace.getConfiguration('editor', uri).inspect(RTL_SETTING);
-	return !!inspect && typeof inspect.defaultValue === 'boolean';
-}
-
-function rtlEnabled(uri) {
-	return vscode.workspace.getConfiguration('editor', uri).get(RTL_SETTING, false) === true;
 }
 
 // ---------- التوثيق اللي يظهر عند المرور ----------
@@ -444,108 +443,6 @@ function registerDiagnostics(context) {
 	}
 }
 
-// ---------- الاتجاه من اليمين لليسار ----------
-
-// النسخة العادية من VS Code ما فيهاش editor.rtlAutoDetect، فالمعاينة هي البديل
-function registerRtlCommand() {
-	return vscode.commands.registerCommand('rtl-alif.rtl', async () => {
-		const uri = vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.uri;
-		if (!rtlSupported(uri)) {
-			vscode.window.showInformationMessage(
-				'اتجاه النص لكل سطر محتاج نسخة المحرر المعدّلة. استخدم "معاينة من اليمين لليسار" بدالها.'
-			);
-			return;
-		}
-
-		const config = vscode.workspace.getConfiguration('editor', uri);
-		const current = rtlEnabled(uri);
-		try {
-			await config.update(RTL_SETTING, !current, vscode.ConfigurationTarget.Global);
-			vscode.window.showInformationMessage(
-				!current
-					? 'اتفعل اتجاه النص من اليمين لليسار للأسطر العربي.'
-					: 'اتقفل اتجاه النص من اليمين لليسار.'
-			);
-		} catch (error) {
-			vscode.window.showErrorMessage(`مش قادر أغير الإعداد: ${error}`);
-		}
-	});
-}
-
-function escapeHtml(text) {
-	return text
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;');
-}
-
-function previewHtml(document) {
-	const lines = document.getText().split(/\r?\n/);
-	const body = lines
-		.map((line) => {
-			const html = escapeHtml(line);
-			// dir=auto بيخلي السطر العربي من اليمين والإنجليزي من الشمال، سطر بسطر
-			return `<div class="line" dir="auto">${html || '&nbsp;'}</div>`;
-		})
-		.join('\n');
-	return `<!DOCTYPE html>
-<html lang="ar" dir="rtl">
-<head>
-<meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
-<style>
-	body { margin: 0; padding: 16px 20px; background: #1e1e1e; color: #d4d4d4;
-		font-family: 'MiSans Arabic', 'DejaVu Sans Mono', 'Noto Sans Mono', 'Liberation Mono', Consolas, monospace;
-		font-size: 15px; line-height: 1.6; }
-	.line { white-space: pre-wrap; text-align: start; }
-</style>
-</head>
-<body>
-${body}
-</body>
-</html>`;
-}
-
-function registerRtlPreview(context) {
-	return vscode.commands.registerCommand('alif.previewRtl', () => {
-		const editor = activeEditor();
-		if (!editor) {
-			vscode.window.showInformationMessage('افتح ملف الف الأول.');
-			return;
-		}
-		const document = editor.document;
-		const panel = vscode.window.createWebviewPanel(
-			'alifRtlPreview',
-			'الف: من اليمين لليسار',
-			{ viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
-			{ enableScripts: false, retainContextWhenHidden: true }
-		);
-		const render = () => {
-			panel.webview.html = previewHtml(document);
-		};
-		render();
-
-		let timer = null;
-		const sub = vscode.workspace.onDidChangeTextDocument((event) => {
-			if (event.document !== document) {
-				return;
-			}
-			if (timer) {
-				clearTimeout(timer);
-			}
-			timer = setTimeout(render, 150);
-		});
-		panel.onDidDispose(() => {
-			if (timer) {
-				clearTimeout(timer);
-			}
-			sub.dispose();
-		});
-		context.subscriptions.push(panel);
-	});
-}
-
 // ---------- التشغيل ----------
 
 let terminal = null;
@@ -557,9 +454,11 @@ function registerRunCommand() {
 			vscode.window.showInformationMessage('افتح ملف الف الأول.');
 			return;
 		}
-		if (vscode.workspace.isTrusted === false) {
+		if (!isWorkspaceTrusted()) {
 			vscode.window.showWarningMessage(
-				'الإضافة مش بتشغّل كود في مجلد مش موثوق. وثّق المجلد (Trust) الأول وبعدين شغّل.'
+				hasWorkspaceTrustApi()
+					? 'الإضافة مش بتشغّل كود في مجلد مش موثوق. وثّق المجلد (Trust) الأول وبعدين شغّل.'
+					: 'النسخة دي من VS Code مفيهاش توثيق المجلدات (Workspace Trust، من إصدار 1.56). حدّث VS Code الأول عشان تقدر تشغّل الملف.'
 			);
 			return;
 		}
@@ -865,6 +764,7 @@ async function runInBrowser(editor) {
 		finishRun(output, 'مش قادر أوصل بسيرفر التشغيل بعد ' + PLAYGROUND_TRIES + ' محاولات. اتأكد من الإنترنت وجرب تاني.');
 		return;
 	}
+	noteServerReachable();
 	if (generation !== runGeneration) {
 		// المستخدم ضغط إيقاف وهو لسه بيحاول يتصل، فمفيش حاجة تتبعت
 		return;
@@ -918,154 +818,121 @@ function registerSampleCommand() {
 	});
 }
 
-// ---------- اتجاه النص لكل سطر، من غير باتش المحرر ----------
-
-// VS Code بيحط قيمة textDecoration جوه قاعدة CSS زي ما هي، فاللي بعد الفاصلة المنقوطة
-// بيتنفذ كـCSS عادي على السطر كله: اتجاه rtl ومحاذاة يمين. و unicode-bidi: plaintext
-// عشان الأرقام والكود اللاتيني يفضلوا بترتيبهم الصح جوه السطر العربي.
-const RTL_TEXT_CSS = 'none; direction: rtl; text-align: right;';
-const ARABIC_LETTER = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
-
-function rtlTextOptions(uri) {
-	const config = vscode.workspace.getConfiguration('alif', uri);
-	return {
-		on: config.get('rtlText', true) === true,
-		everywhere: config.get('rtlTextAllFiles', false) === true
-	};
-}
-
-function rtlTextApplies(uri, languageId) {
-	// المحرر المعدّل (ألف) بيعمل الاتجاه بنفسه وبشكل صح مع المؤشر، فمنعرضش الاتنين مع بعض
-	if (rtlSupported(uri)) {
-		return false;
-	}
-	const { on, everywhere } = rtlTextOptions(uri);
-	return on && (everywhere || languageId === 'alif');
-}
-
-function registerRtlText(context) {
-	const decoration = vscode.window.createTextEditorDecorationType({
-		isWholeLine: true,
-		textDecoration: RTL_TEXT_CSS
-	});
-	context.subscriptions.push(decoration);
-
-	const timers = new Map();
-	const apply = (editor) => {
-		if (!editor) {
-			return;
-		}
-		const document = editor.document;
-		if (!rtlTextApplies(document.uri, document.languageId)) {
-			editor.setDecorations(decoration, []);
-			return;
-		}
-		const ranges = [];
-		for (let i = 0; i < document.lineCount; i++) {
-			const line = document.lineAt(i);
-			if (ARABIC_LETTER.test(line.text)) {
-				ranges.push(new vscode.Range(i, 0, i, line.text.length));
-			}
-		}
-		editor.setDecorations(decoration, ranges);
-	};
-
-	const schedule = (editor) => {
-		if (!editor) {
-			return;
-		}
-		const key = editor.document.uri.toString();
-		clearTimeout(timers.get(key));
-		timers.set(key, setTimeout(() => {
-			timers.delete(key);
-			apply(editor);
-		}, 60));
-	};
-
-	const applyAll = () => {
-		for (const editor of vscode.window.visibleTextEditors) {
-			apply(editor);
-		}
-	};
-
-	if (vscode.window.activeTextEditor) {
-		schedule(vscode.window.activeTextEditor);
-	}
-	context.subscriptions.push(
-		vscode.window.onDidChangeActiveTextEditor((editor) => schedule(editor)),
-		vscode.window.onDidChangeVisibleTextEditors(() => applyAll()),
-		vscode.workspace.onDidChangeTextDocument((event) => {
-			for (const editor of vscode.window.visibleTextEditors) {
-				if (editor.document === event.document) {
-					schedule(editor);
-				}
-			}
-		}),
-		vscode.workspace.onDidChangeConfiguration((event) => {
-			if (event.affectsConfiguration('alif.rtlText') || event.affectsConfiguration('alif.rtlTextAllFiles')) {
-				applyAll();
-			}
-		}),
-		vscode.commands.registerCommand('alif.toggleRtlText', async () => {
-			const config = vscode.workspace.getConfiguration('alif');
-			const now = config.get('rtlText', true) === true;
-			await config.update('rtlText', !now, vscode.ConfigurationTarget.Global);
-			vscode.window.showInformationMessage(now ? 'اتجاه النص لكل سطر اتوقف.' : 'اتجاه النص لكل سطر اشتغل.');
-		})
-	);
-}
-
 // ---------- شريط الحالة ----------
 
-function registerStatusBar(context) {
-	const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-	context.subscriptions.push(item);
+// إصدار لغة ألف اللي شغال فعلًا في البيئة دي. على الديسكتوب بنقراه من المفسّر المحلي
+// (`alif --version`). في المتصفح بروتوكول سيرفر التشغيل مالوش إصدار، فبنكتب «الف · سيرفر»
+// بعد أول اتصال ناجح بدل ما نخترع رقم.
+const VERSION_PROBE_TIMEOUT_MS = 4000;
+const alifVersion = { known: false, version: null, command: null, source: null };
+let statusItem = null;
 
-	const update = () => {
-		const editor = vscode.window.activeTextEditor;
-		if (!editor || editor.document.languageId !== 'alif') {
-			item.hide();
-			return;
+function localVersionInfo() {
+	let spawnSync = null;
+	try {
+		// الديسكتوب بس: في المتصفح require مش عارف غير vscode فبيمسك هنا
+		spawnSync = require('child_process').spawnSync;
+	} catch (error) {
+		return null;
+	}
+	const exe = findInterpreter();
+	if (!exe) {
+		return null;
+	}
+	try {
+		const probe = spawnSync(exe, ['--version'], {
+			timeout: VERSION_PROBE_TIMEOUT_MS,
+			windowsHide: true,
+			encoding: 'utf8'
+		});
+		if (!probe || probe.error) {
+			return null;
 		}
-		const uri = editor.document.uri;
-		if (rtlSupported(uri)) {
-			item.text = rtlEnabled(uri) ? '$(arrow-swap) RTL' : '$(circle-slash) RTL';
-			item.tooltip = rtlEnabled(uri)
-				? 'اتجاه النص لكل سطر مفعّل. اضغط لإيقافه.'
-				: 'اتجاه النص لكل سطر متوقف. اضغط لتشغيله.';
-			item.command = 'rtl-alif.rtl';
-		} else {
-			item.text = '$(eye) RTL معاينة';
-			item.tooltip =
-				'النسخة دي من المحرر ما فيهاش اتجاه النص لكل سطر. اضغط لفتح معاينة من اليمين لليسار.';
-			item.command = 'alif.previewRtl';
+		const text = String(probe.stdout || '').trim() || String(probe.stderr || '').trim();
+		const match = text.match(/\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?/);
+		if (!match) {
+			return null;
 		}
-		item.show();
-	};
-
-	update();
-	context.subscriptions.push(
-		vscode.window.onDidChangeActiveTextEditor(update),
-		vscode.workspace.onDidChangeConfiguration((event) => {
-			if (event.affectsConfiguration('editor.' + RTL_SETTING)) {
-				update();
-			}
-		})
-	);
+		return { version: match[0], command: exe };
+	} catch (error) {
+		return null;
+	}
 }
 
-// ---------- تنبيه مرة واحدة ----------
+// بيتنادى عند التفعيل وعند تغيير مسار المفسّر بس، ومفيش أي نداء مع كل حفظ
+function refreshAlifVersion() {
+	if (isWeb()) {
+		// الإصدار في المتصفح مش معروف غير بعد اتصال بالسيرفر، والاتصال بيحصل وقت التشغيل
+		return;
+	}
+	const local = localVersionInfo();
+	alifVersion.known = !!local;
+	alifVersion.version = local ? local.version : null;
+	alifVersion.command = local ? local.command : null;
+	alifVersion.source = local ? 'local' : null;
+}
 
-function announceRtlOnce(context) {
-	if (rtlSupported(vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.uri)) {
+// أول اتصال ناجح بسيرفر التشغيل: البروتوكول مش بيرجّع رقم إصدار، فبنكتب مصدر الإصدار من غير رقم
+function noteServerReachable() {
+	if (alifVersion.source === 'local') {
 		return;
 	}
-	if (context.globalState.get(RTL_NOTICE_KEY)) {
+	if (alifVersion.source === 'server') {
 		return;
 	}
-	context.globalState.update(RTL_NOTICE_KEY, true);
-	vscode.window.showInformationMessage(
-		'اتجاه النص لكل سطر محتاج نسخة المحرر المعدّلة (Alif). باقي الإضافة شغال عادي، وفيه "معاينة من اليمين لليسار" تعرض الملف بالاتجاه الصح.'
+	alifVersion.known = true;
+	alifVersion.source = 'server';
+	renderStatusBar();
+}
+
+function statusText() {
+	if (alifVersion.source === 'local' && alifVersion.version) {
+		return '$(symbol-namespace) الف ' + alifVersion.version;
+	}
+	if (alifVersion.source === 'server') {
+		return '$(symbol-namespace) الف · سيرفر';
+	}
+	return '';
+}
+
+function statusTooltip() {
+	if (alifVersion.source === 'local' && alifVersion.version) {
+		return 'إصدار لغة ألف اللي شغال: ' + alifVersion.version + ' (من المفسّر المحلي: ' + alifVersion.command + ')';
+	}
+	if (alifVersion.source === 'server') {
+		return 'متصل بسيرفر التشغيل. بروتوكول السيرفر مش بيرجّع رقم إصدار، فمفيش رقم هنا.';
+	}
+	return '';
+}
+
+function renderStatusBar() {
+	if (!statusItem) {
+		return;
+	}
+	const editor = vscode.window.activeTextEditor;
+	const text = statusText();
+	if (!editor || editor.document.languageId !== 'alif' || !text) {
+		statusItem.hide();
+		return;
+	}
+	statusItem.text = text;
+	statusItem.tooltip = statusTooltip();
+	statusItem.show();
+}
+
+function registerStatusBar(context) {
+	statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+	context.subscriptions.push(statusItem);
+	refreshAlifVersion();
+	renderStatusBar();
+	context.subscriptions.push(
+		vscode.window.onDidChangeActiveTextEditor(() => renderStatusBar()),
+		vscode.workspace.onDidChangeConfiguration((event) => {
+			if (event.affectsConfiguration('alif.interpreterPath')) {
+				refreshAlifVersion();
+				renderStatusBar();
+			}
+		})
 	);
 }
 
@@ -1079,14 +946,10 @@ function activate(context) {
 	context.subscriptions.push(registerWordCompletion());
 	registerAutoImport(context);
 	registerDiagnostics(context);
-	context.subscriptions.push(registerRtlCommand());
-	context.subscriptions.push(registerRtlPreview(context));
 	context.subscriptions.push(registerRunCommand());
 	context.subscriptions.push(registerStopCommand());
 	context.subscriptions.push(registerSampleCommand());
-	registerRtlText(context);
 	registerStatusBar(context);
-	announceRtlOnce(context);
 }
 
 function deactivate() {

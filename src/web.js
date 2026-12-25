@@ -3120,6 +3120,26 @@ const SAMPLE = `# مثال بلغة الف
 اطبع("const total = 1 + 2;")
 `;
 
+// قالب ملف ألف جديد: هيكل جاهز فيه مثال استيراد ودالة رئيسية
+const NEW_FILE_TEMPLATE = [
+	'# ملف ألف جديد',
+	'',
+	'استورد الرياضيات',
+	'',
+	'دالة main():',
+	'\tاطبع("السلام عليكم")',
+	'\tاطبع(الرياضيات.جذر(16))',
+	'',
+	'main()',
+].join('\n');
+
+function registerNewFileCommand() {
+	return vscode.commands.registerCommand('alif.newFile', async () => {
+		const document = await vscode.workspace.openTextDocument({ language: 'alif', content: NEW_FILE_TEMPLATE });
+		await vscode.window.showTextDocument(document, { preview: false });
+	});
+}
+
 function registerSampleCommand() {
 	return vscode.commands.registerCommand('alif.openSample', async () => {
 		const document = await vscode.workspace.openTextDocument({ language: 'alif', content: SAMPLE });
@@ -3348,6 +3368,7 @@ function activate(context) {
 	context.subscriptions.push(registerRunCommand());
 	context.subscriptions.push(registerStopCommand());
 	context.subscriptions.push(registerSampleCommand());
+	context.subscriptions.push(registerNewFileCommand());
 	registerStatusBar(context);
 }
 

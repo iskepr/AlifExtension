@@ -1311,6 +1311,18 @@ test('ربط التشخيص بالوثائق: كل تشخيص له كود ولي
 	assert.equal(items[0].code, 'unused-import', 'كود الاستيراد غير المستخدم غلط');
 });
 
+test('قالب ملف جديد: الأمر بيفتح ملف ألف فيه استيراد ودالة رئيسية', async () => {
+	const { log } = activate();
+	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
+	await command('alif.newFile')();
+	const created = log.opened[log.opened.length - 1];
+	assert.equal(created.language, 'alif', 'القالب مش مفتوح كلغة ألف');
+	assert.match(created.content, /^استورد الرياضيات$/m, 'القالب مفيهوش مثال استيراد');
+	assert.match(created.content, /^دالة main\(\):$/m, 'القالب مفيهوش دالة رئيسية');
+	assert.match(created.content, /^\tاطبع\(/m, 'جسم الدالة في القالب مش متزحزح');
+	assert.match(created.content, /^main\(\)$/m, 'القالب مش بينادي الدالة الرئيسية');
+});
+
 test('عدّاد المشاكل في شريط الحالة: بيعدّ التحذيرات ويختفي على ملف نضيف', () => {
 	const { log, api } = activate();
 	const problems = log.statusBar[1];

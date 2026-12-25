@@ -12,8 +12,11 @@ const vscode = require('vscode');
 // ---------- أدوات مشتركة ----------
 
 function isWeb() {
-	// VS Code في المتصفح بيعرّف نفسه Web، وعلى الديسكتوب Desktop
-	return !!(vscode.env && vscode.env.uiKind === vscode.UIKind.Web);
+	// uiKind اتضافت في VS Code 1.40؛ على أي نسخة أقدم مفيش متصفح أصلاً فبنعتبرها ديسكتوب
+	if (!vscode.env || vscode.env.uiKind === undefined || !vscode.UIKind) {
+		return false;
+	}
+	return vscode.env.uiKind === vscode.UIKind.Web;
 }
 
 // `workspace.isTrusted` اتضاف في VS Code 1.56. على أي نسخة أقدم الخاصية مش موجودة،
@@ -610,7 +613,16 @@ function workspaceRootUri(fromUri) {
 	return null;
 }
 
+// `workspace.fs` اتضافت في VS Code 1.37. على أي نسخة أقدم بنقرا بـopenTextDocument،
+// وبنعتبر إن كل ملف موجود لأن مفيش طريقة نتحقق بيها من غير ما نفتحه.
+function hasFileSystemApi() {
+	return !!(vscode.workspace.fs && typeof vscode.workspace.fs.stat === 'function' && typeof vscode.workspace.fs.readFile === 'function');
+}
+
 async function safeStat(uri) {
+	if (!hasFileSystemApi()) {
+		return { mtime: 0, legacy: true };
+	}
 	try {
 		return (await vscode.workspace.fs.stat(uri)) || null;
 	} catch (error) {
@@ -619,11 +631,35 @@ async function safeStat(uri) {
 }
 
 async function safeRead(uri) {
+	if (!hasFileSystemApi() || typeof TextDecoder === 'undefined') {
+		try {
+			const document = await vscode.workspace.openTextDocument(uri);
+			return document.getText();
+		} catch (error) {
+			return null;
+		}
+	}
 	try {
 		return new TextDecoder('utf-8').decode(await vscode.workspace.fs.readFile(uri));
 	} catch (error) {
 		return null;
 	}
+}
+
+async function fileExists(uri) {
+	if (hasFileSystemApi()) {
+		return (await safeStat(uri)) !== null;
+	}
+	return (await safeRead(uri)) !== null;
+}
+
+// `Uri.joinPath` اتضافت في 1.45؛ البديل بناء المسار على uri.with
+function joinUri(base, part) {
+	if (vscode.Uri && typeof vscode.Uri.joinPath === 'function') {
+		return vscode.Uri.joinPath(base, part);
+	}
+	const path = String(base.path || '');
+	return base.with({ path: (path === '/' ? '' : path) + '/' + part });
 }
 
 function symbolEntry(name) {
@@ -821,7 +857,7 @@ function resolveSpecBase(fromUri, spec) {
 		return null;
 	}
 	for (const part of parts) {
-		base = vscode.Uri.joinPath(base, part);
+		base = joinUri(base, part);
 	}
 	return base;
 }
@@ -841,7 +877,7 @@ async function resolveModuleFile(fromUri, spec) {
 	}
 	for (const suffix of PROJECT_SUFFIXES) {
 		const candidate = base.with({ path: base.path + suffix });
-		if (await safeStat(candidate)) {
+		if (await fileExists(candidate)) {
 			return candidate;
 		}
 	}
@@ -856,7 +892,7 @@ async function resolveImportedFile(fromUri, spec, name) {
 	if (base) {
 		for (const suffix of PROJECT_SUFFIXES) {
 			const candidate = base.with({ path: base.path + '/' + name + suffix });
-			if (await safeStat(candidate)) {
+			if (await fileExists(candidate)) {
 				return candidate;
 			}
 		}
@@ -952,6 +988,11 @@ function registerProjectIndex(context) {
 		moduleCache.clear();
 		importsCache.clear();
 	};
+	const watch = (register, handler) => {
+		if (typeof register === 'function') {
+			context.subscriptions.push(register(handler));
+		}
+	};
 	context.subscriptions.push(
 		vscode.workspace.onDidChangeWorkspaceFolders(() => resetIndex()),
 		vscode.workspace.onDidSaveTextDocument((document) => {
@@ -969,31 +1010,32 @@ function registerProjectIndex(context) {
 				version: document.version
 			});
 		}),
-		vscode.workspace.onDidCreateFiles((event) => {
-			moduleCache.clear();
-			for (const uri of (event && event.files) || []) {
-				if (isAlifUri(uri)) {
-					reindex(uri);
-				}
-			}
-		}),
-		vscode.workspace.onDidDeleteFiles((event) => {
-			for (const uri of (event && event.files) || []) {
-				forget(uri);
-			}
-		}),
-		vscode.workspace.onDidRenameFiles((event) => {
-			moduleCache.clear();
-			for (const file of (event && event.files) || []) {
-				if (file && file.oldUri) {
-					forget(file.oldUri);
-				}
-				if (file && file.newUri && isAlifUri(file.newUri)) {
-					reindex(file.newUri);
-				}
-			}
-		})
 	);
+	// أحداث الملفات (1.41): بتتسجل بس لو موجودة
+	watch(vscode.workspace.onDidCreateFiles, (event) => {
+		moduleCache.clear();
+		for (const uri of (event && event.files) || []) {
+			if (isAlifUri(uri)) {
+				reindex(uri);
+			}
+		}
+	});
+	watch(vscode.workspace.onDidDeleteFiles, (event) => {
+		for (const uri of (event && event.files) || []) {
+			forget(uri);
+		}
+	});
+	watch(vscode.workspace.onDidRenameFiles, (event) => {
+		moduleCache.clear();
+		for (const file of (event && event.files) || []) {
+			if (file && file.oldUri) {
+				forget(file.oldUri);
+			}
+			if (file && file.newUri && isAlifUri(file.newUri)) {
+				reindex(file.newUri);
+			}
+		}
+	});
 }
 
 // ---------- تعريف ومراجع المشروع ----------
@@ -1203,7 +1245,7 @@ async function runOnDesktop(editor) {
 		return;
 	}
 	// المستخدم ممكن يقفل التيرمنال، فبنفتح واحد جديد بدل ما نستخدم اللي اتقفل
-	if (terminal && vscode.window.terminals.indexOf(terminal) === -1) {
+	if (terminal && vscode.window.terminals && vscode.window.terminals.indexOf(terminal) === -1) {
 		terminal = null;
 	}
 	if (!terminal) {
@@ -1649,8 +1691,13 @@ function registerStatusBar(context) {
 
 function activate(context) {
 	context.subscriptions.push(registerHoverProvider(context));
-	context.subscriptions.push(registerDefinitionProvider());
-	context.subscriptions.push(registerReferenceProvider());
+	// كل تسجيل بيتأكد إن الـAPI موجودة، عشان النسخ القديمة تفضل شغالة بباقي الميزات
+	if (typeof vscode.languages.registerDefinitionProvider === 'function') {
+		context.subscriptions.push(registerDefinitionProvider());
+	}
+	if (typeof vscode.languages.registerReferenceProvider === 'function') {
+		context.subscriptions.push(registerReferenceProvider());
+	}
 	registerProjectIndex(context);
 	context.subscriptions.push(registerSignatureHelp());
 	context.subscriptions.push(registerFormatter());

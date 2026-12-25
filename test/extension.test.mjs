@@ -273,7 +273,7 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	assert.match(log.notices.at(-1).message, /مش موثوق/, 'مفيش تحذير في مجلد مش موثوق');
 
 	// نسخة VS Code أقدم من 1.56: مفيش `workspace.isTrusted`، فتتعتبر غير موثوقة (مش العكس)
-	delete api.workspace.isTrusted;
+	api.workspace.isTrusted = undefined;
 	const sentBeforeOld = log.terminals[1].sent.length;
 	await command('alif.runCode')();
 	assert.equal(log.terminals.length, 2, 'من غير workspace.isTrusted الإضافة شغّلت كود على إن المجلد موثوق');
@@ -569,7 +569,8 @@ test('التعريف والمراجع بيمشوا على المشروع وال�
 		'/ws/أ/ثالث.alif': 'من أ.حزمة استورد ترحيب\nترحيب()\n',
 	};
 	let state = null;
-	const { log, api } = activate({}, (vscodeApi) => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => {
 		state = fakeWorkspace(vscodeApi, files);
 	});
 	const definition = providerOf(log, 'definition');
@@ -705,6 +706,58 @@ test('التعريف والمراجع بيمشوا على المشروع وال�
 		!afterDelete.some((location) => location.uri.fsPath === '/ws/أ/ثالث.alif'),
 		'المراجع لسه فيها ملف اتحذف'
 	);
+});
+
+test('الإضافة بتشتغل على نسخة VS Code قديمة من غير الواجهات الجديدة', async () => {
+	const files = {
+		'/ws/أ/حزمة.alif': 'دالة ترحيب():\n    اطبع("مرحبا")\n',
+		'/ws/أ/قديم.alif': 'من أ.حزمة استورد ترحيب\nترحيب()\n',
+	};
+	let state = null;
+	const oldChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: oldChild }, (vscodeApi) => {
+		state = fakeWorkspace(vscodeApi, files);
+		// نسخة قديمة: مفيش workspace.fs ولا Uri.joinPath ولا أحداث الملفات ولا uiKind
+		vscodeApi.workspace.fs = undefined;
+		vscodeApi.Uri.joinPath = undefined;
+		vscodeApi.workspace.onDidCreateFiles = undefined;
+		vscodeApi.workspace.onDidDeleteFiles = undefined;
+		vscodeApi.workspace.onDidRenameFiles = undefined;
+		vscodeApi.env.uiKind = undefined;
+		// البديل القديم للقراءة: openTextDocument
+		vscodeApi.workspace.openTextDocument = async (uri) => {
+			if (!(uri.fsPath in state.files)) {
+				throw new Error('ENOENT: ' + uri.fsPath);
+			}
+			return { getText: () => state.files[uri.fsPath], uri };
+		};
+	});
+
+	// التفعيل مسابش أي حاجة: الأوامر والـproviders الأساسية موجودة
+	assert.ok(log.commands.some((command) => command.id === 'alif.runCode'), 'أمر التشغيل مش مسجّل على النسخة القديمة');
+	assert.ok(log.providers.some((provider) => provider.kind === 'hover'), 'الهوفر مش مسجّل على النسخة القديمة');
+
+	// التعريف لسه شغال من openTextDocument، والمساحة معتبرة ديسكتوب
+	const definition = providerOf(log, 'definition');
+	const document = fakeDocument(api, files['/ws/أ/قديم.alif'], '/ws/أ/قديم.alif');
+	const found = await definition.provideDefinition(document, { line: 1, character: 1 });
+	assert.ok(found, 'التعريف مش شغال من غير workspace.fs');
+	assert.equal(found.uri.fsPath, '/ws/أ/حزمة.alif', 'الملف الهدف غلط في المسار القديم');
+
+	// التشغيل بيمشي على الديسكتوب لأن uiKind مش موجودة
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/old.alif', toString: () => 'file:///tmp/old.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اطبع("مرحبا")',
+			save: async () => true,
+		},
+	};
+	const run = log.commands.find((command) => command.id === 'alif.runCode').callback;
+	await run();
+	assert.equal(log.terminals.length, 1, 'التشغيل مفتحش طرفية على النسخة القديمة');
 });
 
 test('CHANGELOG فيه قسم للإصدار الحالي', () => {

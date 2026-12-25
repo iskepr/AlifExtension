@@ -18,7 +18,7 @@
   "main": "./src/web.js",
   "browser": "./src/web.js",
   "engines": {
-    "vscode": "^1.46.0"
+    "vscode": "^1.14.0"
   },
   "categories": [
     "Programming Languages",

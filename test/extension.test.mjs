@@ -31,7 +31,7 @@ function loadExtension(vscodeApi, extraModules = {}) {
 	return mod.exports;
 }
 
-function activate(extraModules = {}, setup) {
+function activate(extraModules = {}, setup, contextPatch = {}) {
 	const { api, log } = createVscode();
 	if (setup) {
 		setup(api);
@@ -46,9 +46,77 @@ function activate(extraModules = {}, setup) {
 		secrets: { get: async () => undefined, store: async () => {}, delete: async () => {} },
 		asAbsolutePath: (relative) => join(EXT_DIR, relative),
 		extensionMode: 3,
+		...contextPatch,
 	};
 	extension.activate(context);
 	return { extension, context, log, api };
+}
+
+// ملف وهمي بنفس الواجهة اللي الـproviders بيستخدموها
+function fakeDocument(api, text, path = '/ws/برنامج.alif') {
+	const lines = text.split(/\r?\n/);
+	const document = {
+		languageId: 'alif',
+		uri: api.Uri.file(path),
+		version: 1,
+		lineCount: lines.length,
+		getText: (range) => {
+			if (!range) {
+				return text;
+			}
+			const line = lines[range.start.line] || '';
+			return line.slice(range.start.character, range.end.character);
+		},
+		lineAt: (index) => ({ text: lines[index] || '', range: new api.Range(index, 0, index, (lines[index] || '').length) }),
+		positionAt: () => new api.Position(0, 0),
+		getWordRangeAtPosition: (position, pattern) => {
+			const line = lines[position.line] || '';
+			const regex = new RegExp(pattern.source, 'g');
+			let match;
+			while ((match = regex.exec(line)) !== null) {
+				if (position.character >= match.index && position.character <= match.index + match[0].length) {
+					return new api.Range(
+						position.line,
+						match.index,
+						position.line,
+						match.index + match[0].length
+					);
+				}
+			}
+			return undefined;
+		},
+		save: async () => true,
+	};
+	return document;
+}
+
+// مشروع وهمي: ملفات ألف على القرص بالمسارات اللي الـindex بيدوّر عليها،
+// ومعاه عدّاد قراءات عشان نتأكد إن التعريف مش بيقرا الملفات تاني بعد الفهرسة
+function fakeWorkspace(api, files) {
+	const state = { files, reads: 0, stats: 0 };
+	api.workspace.workspaceFolders = [{ uri: api.Uri.file('/ws'), name: 'ws', index: 0 }];
+	api.workspace.findFiles = async () => Object.keys(state.files).map((path) => api.Uri.file(path));
+	api.workspace.fs.stat = async (uri) => {
+		state.stats += 1;
+		if (!(uri.fsPath in state.files)) {
+			throw new Error('ENOENT: ' + uri.fsPath);
+		}
+		return { type: 1, mtime: 1, size: state.files[uri.fsPath].length };
+	};
+	api.workspace.fs.readFile = async (uri) => {
+		state.reads += 1;
+		if (!(uri.fsPath in state.files)) {
+			throw new Error('ENOENT: ' + uri.fsPath);
+		}
+		return new TextEncoder().encode(state.files[uri.fsPath]);
+	};
+	return state;
+}
+
+function providerOf(log, kind) {
+	const entry = log.providers.find((provider) => provider.kind === kind);
+	assert.ok(entry, 'مفيش provider من نوع ' + kind);
+	return entry.provider;
 }
 
 test('المانيفست فيه الحقول اللي المتاجر بتطلبها', () => {
@@ -148,7 +216,7 @@ test('الإضافة بتسجّل الـproviders واللغة اللي الما
 
 test('تشغيل الملف بيمشي على المسار الصح، والمثال اللي بيفتحه صالح', async () => {
 	const probes = [];
-	let versionOutput = 'alif 0.9.2\n';
+	let versionOutput = 'alif 5.1.0\n';
 	const fakeChild = {
 		spawnSync: (name, args, options) => {
 			probes.push({ name, args, options });
@@ -173,12 +241,12 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	const bar = log.statusBar[0];
 	const interpreterChanged = () => log.handlers.configChanged({ affectsConfiguration: (key) => key === 'alif.interpreterPath' });
 	interpreterChanged();
-	assert.match(bar.text, /0\.9\.2/, 'شريط الحالة مش بيعرض إصدار ألف من المفسّر المحلي');
+	assert.match(bar.text, /5\.1\.0/, 'شريط الحالة مش بيعرض إصدار ألف من المفسّر المحلي');
 	assert.match(bar.tooltip, /alif/, 'tooltip شريط الحالة مش بيقول الإصدار جاي منين');
-	versionOutput = 'alif 0.9.3\n';
+	versionOutput = 'alif 5.2.0\n';
 	interpreterChanged();
-	assert.match(bar.text, /0\.9\.3/, 'شريط الحالة مش بيتحدث لما مسار المفسّر يتغير');
-	versionOutput = 'alif 0.9.2\n';
+	assert.match(bar.text, /5\.2\.0/, 'شريط الحالة مش بيتحدث لما مسار المفسّر يتغير');
+	versionOutput = 'alif 5.1.0\n';
 
 	// ديسكتوب: مفسّر محلي في تيرمنال، والمسار مقتبس صح
 	api.env.uiKind = api.UIKind.Desktop;
@@ -370,6 +438,166 @@ test('الثيم فيه ألوان صالحة', () => {
 			assert.match(token.settings.foreground, /^#[0-9a-fA-F]{3,8}$/, 'لون في tokenColors مش صالح');
 		}
 	}
+});
+
+test('الهوفر بياخد شرح الوثائق من الكاش من غير شبكة', () => {
+	const docsText = [
+		'## المقدمة',
+		'',
+		'يمكن تشغيل البرنامج من خلال تمرير كلمة alif في الطرفية.',
+		'',
+		'---',
+		'',
+		'## أخرى',
+		'',
+		'كلام تاني خالص.',
+	].join('\n');
+	let fetched = 0;
+	const realFetch = globalThis.fetch;
+	globalThis.fetch = () => {
+		fetched += 1;
+		return Promise.reject(new Error('offline'));
+	};
+	try {
+		const { log, api } = activate({}, undefined, {
+			globalState: {
+				get: (key) => (key === 'alif.docsCache' ? { text: docsText, fetchedAt: Date.now() } : undefined),
+				update: async () => {},
+				keys: () => [],
+			},
+		});
+		const hover = providerOf(log, 'hover');
+		const document = fakeDocument(api, 'الطرفية = 1\nدالة مرحبا():\n    اطبع("x")\n');
+
+		// كلمة مش في الخريطة المحلية لكن موجودة في الوثائق
+		const fromDocs = hover.provideHover(document, { line: 0, character: 2 });
+		assert.ok(fromDocs, 'مفيش هوفر لكلمة موجودة في الوثائق');
+		assert.match(fromDocs.contents.value, /الطرفية/, 'شرح الوثائق مش ظاهر في الهوفر');
+		assert.match(fromDocs.contents.value, /aliflang\.org\/docs/, 'لينك الوثائق مش ظاهر');
+
+		// كلمة في الخريطة المحلية: الشرح المحلي موجود برضه
+		const local = hover.provideHover(document, { line: 1, character: 1 });
+		assert.ok(local, 'مفيش هوفر لكلمة في الخريطة المحلية');
+		assert.match(local.contents.value, /دالة تحتوي/, 'الشرح المحلي مش ظاهر');
+
+		assert.equal(fetched, 0, 'الهوفر نادى الشبكة');
+	} finally {
+		globalThis.fetch = realFetch;
+	}
+});
+
+test('التعريف والمراجع بيمشوا على المشروع والاستيراد', async () => {
+	const files = {
+		'/ws/أ/حزمة.alif': 'دالة ترحيب():\n    اطبع("مرحبا")\n',
+		'/ws/أ/برنامج.alif': 'استورد أ.حزمة\nحزمة()\n',
+		'/ws/أ/مستخدم.alif': 'من أ.حزمة استورد ترحيب\nترحيب()\n',
+		'/ws/أ/مستعار.alif': 'استورد أ.حزمة ك ح\nح()\n',
+		'/ws/وحدة_أ.alif': 'دالة ترحيب_بالوحدة_أ():\n    اطبع("أ")\n',
+		'/ws/lib/وحدة_ص.alif': 'دالة ترحيب_بالوحدة_ص():\n    اطبع("ص")\n',
+		'/ws/lib/ص.alif': 'من .وحدة_ص استورد ترحيب_بالوحدة_ص\nمن ..وحدة_أ استورد ترحيب_بالوحدة_أ\n',
+		'/ws/الرياضيات.alif': 'دالة جيب(س):\n    ارجع س\n',
+		'/ws/أ/مدمج.alif': 'استورد الرياضيات\nالرياضيات\n',
+		'/ws/أ/محلي.alif': 'س = 5\nاطبع("س = 10")  # س في تعليق\nص = س + 1\n',
+		'/ws/أ/ثالث.alif': 'من أ.حزمة استورد ترحيب\nترحيب()\n',
+	};
+	let state = null;
+	const { log, api } = activate({}, (vscodeApi) => {
+		state = fakeWorkspace(vscodeApi, files);
+	});
+	const definition = providerOf(log, 'definition');
+	const references = providerOf(log, 'references');
+	const at = (document, line, character) => definition.provideDefinition(document, { line, character });
+
+	// استيراد بسيط: التعريف في ملف الحزمة
+	const simple = fakeDocument(api, files['/ws/أ/برنامج.alif'], '/ws/أ/برنامج.alif');
+	const moduleDefinition = await at(simple, 1, 1);
+	assert.ok(moduleDefinition, 'استيراد بسيط: مفيش تعريف');
+	assert.equal(moduleDefinition.uri.fsPath, '/ws/أ/حزمة.alif', 'استيراد بسيط: التعريف مش في ملف الحزمة');
+
+	// من ... استورد ...: التعريف على اسم الدالة جوه الملف الهدف
+	const fromImport = fakeDocument(api, files['/ws/أ/مستخدم.alif'], '/ws/أ/مستخدم.alif');
+	const functionDefinition = await at(fromImport, 1, 1);
+	assert.ok(functionDefinition, 'من ... استورد ...: مفيش تعريف');
+	assert.equal(functionDefinition.uri.fsPath, '/ws/أ/حزمة.alif', 'من ... استورد ...: الملف الهدف غلط');
+	assert.equal(functionDefinition.range.start.line, 0, 'من ... استورد ...: التعريف مش على سطر الدالة');
+
+	// ك: الاسم المستعار بيروح لنفس ملف الحزمة
+	const aliased = fakeDocument(api, files['/ws/أ/مستعار.alif'], '/ws/أ/مستعار.alif');
+	const aliasDefinition = await at(aliased, 1, 0);
+	assert.ok(aliasDefinition, 'ك: مفيش تعريف للاسم المستعار');
+	assert.equal(aliasDefinition.uri.fsPath, '/ws/أ/حزمة.alif', 'ك: الاسم المستعار مش بيروح لملف الحزمة');
+
+	// المسار النسبي: . وحدة فرعية، و.. الحزمة الأب
+	const relative = fakeDocument(api, files['/ws/lib/ص.alif'], '/ws/lib/ص.alif');
+	const relativeDefinition = await at(relative, 0, 20);
+	assert.ok(relativeDefinition, 'المسار النسبي .: مفيش تعريف');
+	assert.equal(relativeDefinition.uri.fsPath, '/ws/lib/وحدة_ص.alif', 'المسار النسبي .: الملف غلط');
+	const parentDefinition = await at(relative, 1, 24);
+	assert.ok(parentDefinition, 'المسار النسبي ..: مفيش تعريف');
+	assert.equal(parentDefinition.uri.fsPath, '/ws/وحدة_أ.alif', 'المسار النسبي ..: الملف غلط');
+
+	// مكتبة مدمجة: مش ملف، حتى لو فيه ملف بنفس الاسم في المشروع
+	const builtin = fakeDocument(api, files['/ws/أ/مدمج.alif'], '/ws/أ/مدمج.alif');
+	assert.equal(await at(builtin, 1, 2), undefined, 'المكتبة المدمجة اتحلّت كملف');
+
+	// اسم مش متعرّف: فاضي مش خطأ
+	const local = fakeDocument(api, files['/ws/أ/محلي.alif'], '/ws/أ/محلي.alif');
+	assert.equal(await at(local, 1, 2), undefined, 'اسم مش متعرّف رجع تعريف');
+
+	// التعريف المحلي: أول إسناد، واللي جوه نص أو تعليق مستبعد
+	const localDefinition = await at(local, 2, 5);
+	assert.ok(localDefinition, 'مفيش تعريف محلي');
+	assert.deepEqual(
+		{ line: localDefinition.range.start.line, character: localDefinition.range.start.character },
+		{ line: 0, character: 0 },
+		'التعريف المحلي مش أول إسناد'
+	);
+
+	// المراجع: الملف الحالي + الملفات اللي بتستورده، من غير نصوص وتعليقات
+	const packageDocument = fakeDocument(api, files['/ws/أ/حزمة.alif'], '/ws/أ/حزمة.alif');
+	const found = await references.provideReferences(packageDocument, { line: 0, character: 8 });
+	const places = found.map((location) => location.uri.fsPath + ':' + location.range.start.line);
+	assert.ok(places.includes('/ws/أ/حزمة.alif:0'), 'المراجع مش فيها تعريف الملف نفسه');
+	assert.ok(places.includes('/ws/أ/مستخدم.alif:0'), 'المراجع مش فيها سطر الاستيراد في ملف تاني');
+	assert.ok(places.includes('/ws/أ/مستخدم.alif:1'), 'المراجع مش فيها استخدام في ملف تاني');
+
+	const localReferences = await references.provideReferences(local, { line: 2, character: 5 });
+	const localLines = localReferences
+		.filter((location) => location.uri.fsPath === '/ws/أ/محلي.alif')
+		.map((location) => location.range.start.line);
+	assert.deepEqual(localLines, [0, 2], 'المراجع داخلة فيها نص أو تعليق');
+
+	// الأداء: بعد الفهرسة، التعريف والمراجع مش بيقروا أي ملف تاني
+	state.reads = 0;
+	state.stats = 0;
+	const again = await at(fromImport, 1, 1);
+	assert.ok(again, 'التعريف اختفى بعد الفهرسة');
+	await references.provideReferences(packageDocument, { line: 0, character: 8 });
+	assert.equal(state.reads, 0, 'التعريف أو المراجع قرأوا ملفات تاني بعد الفهرسة');
+	assert.equal(state.stats, 0, 'التعريف أو المراجع عملوا stat لملفات تاني بعد الفهرسة');
+
+	// تعديل ملف: الفهرس بيتحدث من نص المستند بعد الحفظ، وظهورات الملف القديمة بتتشال
+	const editedText = 'ص = 1\n';
+	const edited = fakeDocument(api, editedText, '/ws/أ/مستخدم.alif');
+	edited.version = 2;
+	state.files['/ws/أ/مستخدم.alif'] = editedText;
+	log.handlers.save(edited);
+	const afterEdit = await references.provideReferences(packageDocument, { line: 0, character: 8 });
+	assert.ok(
+		!afterEdit.some((location) => location.uri.fsPath === '/ws/أ/مستخدم.alif'),
+		'الفهرس محتفظ بظهورات قديمة بعد التعديل'
+	);
+
+	// حذف ملف: ظهوراته بتتشال من الفهرس
+	state.files = Object.fromEntries(
+		Object.entries(state.files).filter(([path]) => path !== '/ws/أ/ثالث.alif')
+	);
+	log.handlers.deleteFiles({ files: [api.Uri.file('/ws/أ/ثالث.alif')] });
+	const afterDelete = await references.provideReferences(packageDocument, { line: 0, character: 8 });
+	assert.ok(
+		!afterDelete.some((location) => location.uri.fsPath === '/ws/أ/ثالث.alif'),
+		'المراجع لسه فيها ملف اتحذف'
+	);
 });
 
 test('CHANGELOG فيه قسم للإصدار الحالي', () => {

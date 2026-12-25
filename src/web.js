@@ -27,6 +27,9 @@ function hasWorkspaceTrustApi() {
 	return !!vscode.workspace && typeof vscode.workspace.isTrusted === 'boolean';
 }
 
+// نفس نمط الكلمات اللي في language-configuration.json، عشان العربي يتقسم زي ما المحرر بيقسمه
+const WORD_AT_POSITION = /(-?\d*\.\d\w*)|([\u0600-\u06FFa-zA-Z_][\u0600-\u06FFa-zA-Z0-9_]*)/;
+
 function activeEditor() {
 	const editor = vscode.window.activeTextEditor;
 	return editor && editor.document.languageId === 'alif' ? editor : undefined;
@@ -112,21 +115,115 @@ function hoverContentFor(word) {
 	return DOCS['.' + word] || DOCS[word + '()'] || DOCS['.' + word + '()'] || DOCS[word];
 }
 
-function registerHoverProvider() {
+// ---------- وثائق اللغة (تغذية الهوفر) ----------
+
+// نفس الملف اللي موقع ألف بيقرا منه. بيتنزّل مرة ويتخزن في globalState بـTTL 7 أيام،
+// والتحديث في الخلفية. الهوفر نفسه عمره ما بيستنى الشبكة: بيقرا الكاش أو المحلي بس.
+const DOCS_URL =
+	'https://raw.githubusercontent.com/alifcommunity/Alif/refs/heads/main/documents/%D8%A5%D8%B1%D8%B4%D8%A7%D8%AF%D8%A7%D8%AA%20%D8%A5%D8%B3%D8%AA%D8%B9%D9%85%D8%A7%D9%84%20%D8%A3%D9%84%D9%81.md';
+const DOCS_CACHE_KEY = 'alif.docsCache';
+const DOCS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DOCS_LINK = 'https://aliflang.org/docs/';
+const DOCS_PARAGRAPH_MAX = 700;
+
+let docsCache = null;
+let docsFetching = false;
+
+function loadDocsCache(context) {
+	const stored = context && context.globalState ? context.globalState.get(DOCS_CACHE_KEY) : undefined;
+	if (stored && typeof stored.text === 'string' && stored.text) {
+		docsCache = { text: stored.text, fetchedAt: Number(stored.fetchedAt) || 0 };
+	}
+}
+
+function docsAreStale() {
+	return !docsCache || Date.now() - docsCache.fetchedAt > DOCS_TTL_MS;
+}
+
+// تنزيل في الخلفية: مفيش await في أي مسار بيوصل للهوفر، وفشل التنزيل مبيغيرش حاجة
+function refreshDocsCache(context) {
+	if (docsFetching || !docsAreStale() || typeof fetch !== 'function') {
+		return;
+	}
+	docsFetching = true;
+	Promise.resolve()
+		.then(() => fetch(DOCS_URL))
+		.then((response) =>
+			response && response.ok !== false && typeof response.text === 'function' ? response.text() : null
+		)
+		.then((text) => {
+			if (!text || typeof text !== 'string') {
+				return undefined;
+			}
+			docsCache = { text, fetchedAt: Date.now() };
+			if (context && context.globalState) {
+				return context.globalState.update(DOCS_CACHE_KEY, docsCache);
+			}
+			return undefined;
+		})
+		.catch(() => {
+			// الشبكة مش متاحة: الكاش القديم أو الخريطة المحلية هما اللي بيشتغلوا
+		})
+		.then(() => {
+			docsFetching = false;
+		});
+}
+
+function escapeRegExp(text) {
+	return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// الفقرة اللي فيها الكلمة: من سطر فاضي قبلها لسطر فاضي بعدها
+function docsParagraphFor(word) {
+	if (!docsCache || !word) {
+		return null;
+	}
+	const text = docsCache.text;
+	const pattern = new RegExp(
+		'(?<![\\u0600-\\u06FF\\w])' + escapeRegExp(word) + '(?![\\u0600-\\u06FF\\w])'
+	);
+	const found = pattern.exec(text);
+	if (!found) {
+		return null;
+	}
+	const before = text.lastIndexOf('\n\n', found.index);
+	const after = text.indexOf('\n\n', found.index + word.length);
+	const start = before === -1 ? 0 : before + 2;
+	const end = after === -1 ? text.length : after;
+	let paragraph = text.slice(start, end).trim();
+	if (!paragraph) {
+		return null;
+	}
+	if (paragraph.length > DOCS_PARAGRAPH_MAX) {
+		paragraph = paragraph.slice(0, DOCS_PARAGRAPH_MAX).trim() + '…';
+	}
+	return paragraph;
+}
+
+function registerHoverProvider(context) {
+	loadDocsCache(context);
+	refreshDocsCache(context);
 	return vscode.languages.registerHoverProvider('alif', {
 		provideHover(document, position) {
-			const wordRange = document.getWordRangeAtPosition(position);
+			const wordRange = document.getWordRangeAtPosition(position, WORD_AT_POSITION);
 			if (!wordRange) {
 				return undefined;
 			}
 			const word = document.getText(wordRange);
-			const content = hoverContentFor(word);
-			if (!content) {
+			const local = hoverContentFor(word);
+			const fromDocs = docsParagraphFor(word);
+			if (!local && !fromDocs) {
 				return undefined;
 			}
-			const md = new vscode.MarkdownString(
-				`**${word}**\n\n${content}\n\n[الوثائق](https://aliflang.org/)`
-			);
+			const parts = ['**' + word + '**'];
+			if (local) {
+				parts.push(local);
+			}
+			if (fromDocs) {
+				parts.push(fromDocs);
+			}
+			parts.push('[الوثائق](' + DOCS_LINK + ')');
+			const md = new vscode.MarkdownString(parts.join('\n\n'));
 			md.isTrusted = false;
 			return new vscode.Hover(md, wordRange);
 		},
@@ -335,6 +432,555 @@ function registerAutoImport(context) {
 			'.'
 		)
 	);
+}
+
+// ---------- التعريف والمراجع ----------
+
+// بيمسح النصوص والتعليقات من السطر بمسافات، عشان الفهرسة تفضل بنفس الأعمدة
+function maskCode(line) {
+	const chars = line.split('');
+	let index = 0;
+	while (index < line.length) {
+		const ch = line[index];
+		if (ch === '#') {
+			for (; index < chars.length; index++) {
+				chars[index] = ' ';
+			}
+			break;
+		}
+		// النص المنسّق بيفتح بـم قبل علامة التنصيص
+		const quoteAt = ch === 'م' && line[index + 1] === '"' ? index + 1 : ch === '"' || ch === "'" ? index : -1;
+		if (quoteAt === -1) {
+			index++;
+			continue;
+		}
+		const quote = line[quoteAt];
+		chars[index] = ' ';
+		if (quoteAt !== index) {
+			chars[quoteAt] = ' ';
+		}
+		let cursor = quoteAt + 1;
+		while (cursor < line.length) {
+			if (line[cursor] === '\\') {
+				chars[cursor] = ' ';
+				if (cursor + 1 < line.length) {
+					chars[cursor + 1] = ' ';
+				}
+				cursor += 2;
+				continue;
+			}
+			if (line[cursor] === quote) {
+				chars[cursor] = ' ';
+				cursor++;
+				break;
+			}
+			chars[cursor] = ' ';
+			cursor++;
+		}
+		index = cursor;
+	}
+	return chars.join('');
+}
+
+// كل كلمة في نص بره النصوص والتعليقات، بموقعها بالظبط
+function occurrencesInText(text) {
+	const lines = String(text).split(/\r?\n/);
+	const pattern = new RegExp(WORD_AT_POSITION.source, 'g');
+	const occurrences = [];
+	for (let line = 0; line < lines.length; line++) {
+		const masked = maskCode(lines[line]);
+		pattern.lastIndex = 0;
+		let match;
+		while ((match = pattern.exec(masked)) !== null) {
+			occurrences.push({
+				word: match[0],
+				line,
+				start: match.index,
+				end: match.index + match[0].length,
+				masked
+			});
+		}
+	}
+	return occurrences;
+}
+
+function codeOccurrences(document) {
+	return occurrencesInText(document.getText());
+}
+
+function locationFor(uri, occurrence) {
+	return new vscode.Location(
+		uri,
+		new vscode.Range(occurrence.line, occurrence.start, occurrence.line, occurrence.end)
+	);
+}
+
+function isInsideFunctionParams(masked, position) {
+	const open = masked.indexOf('(');
+	if (open === -1 || position < open) {
+		return false;
+	}
+	const close = masked.indexOf(')', open);
+	return close === -1 ? false : position < close;
+}
+
+function isDefinitionSite(occurrence) {
+	const { masked, start, end } = occurrence;
+	const before = masked.slice(0, start);
+	// اسم الدالة أو الصنف في سطر تعريفه
+	if (/(^|[^\u0600-\u06FF\w])(دالة|صنف)\s+$/.test(before)) {
+		return true;
+	}
+	// معاملات الدالة في سطر تعريفها
+	if (/^\s*دالة\b/.test(masked) && isInsideFunctionParams(masked, start)) {
+		return true;
+	}
+	// إسناد مباشر: س = ... (مش == ولا عملية مركبة زي +=)
+	return /^\s*=(?!=)/.test(masked.slice(end));
+}
+
+// ---------- فهرس المشروع المقلوب ----------
+
+const PROJECT_GLOB = '**/*.{alif,الف}';
+const PROJECT_EXCLUDE = '**/{node_modules,.git,dist,out}/**';
+const PROJECT_MAX_FILES = 2000;
+const PROJECT_MAX_FILE_CHARS = 512 * 1024;
+const PROJECT_MAX_TOTAL_CHARS = 16 * 1024 * 1024;
+// مكتبات ألف المدمجة: مش ملفات، فمفيش حاجة نحلها على القرص
+const BUILTIN_MODULES = ['الرياضيات', 'العشوائي', 'النظام', 'نظام_التشغيل', 'الوقت'];
+
+// فهرس واحد للمشروع: اسم → تعريفاته وظهوراته. بيتبني مرة واحدة بأول طلب من أي provider،
+// وبعد كده التعريف بحث هاش والمراجع قائمة جاهزة. التحديث بيتم للملفات اللي اتغيرت بس.
+const projectIndex = {
+	built: false,
+	loading: null,
+	files: new Map(),
+	symbols: new Map(),
+	fileNames: new Map(),
+	chars: 0
+};
+const moduleCache = new Map();
+const importsCache = new Map();
+
+function uriDir(uri) {
+	const path = String(uri.path || '');
+	const cut = path.lastIndexOf('/');
+	return uri.with({ path: cut <= 0 ? '/' : path.slice(0, cut) });
+}
+
+function workspaceRootUri() {
+	const folders = vscode.workspace.workspaceFolders;
+	if (folders && folders.length && folders[0] && folders[0].uri) {
+		return folders[0].uri;
+	}
+	return null;
+}
+
+async function safeStat(uri) {
+	try {
+		return (await vscode.workspace.fs.stat(uri)) || null;
+	} catch (error) {
+		return null;
+	}
+}
+
+async function safeRead(uri) {
+	try {
+		return new TextDecoder('utf-8').decode(await vscode.workspace.fs.readFile(uri));
+	} catch (error) {
+		return null;
+	}
+}
+
+function symbolEntry(name) {
+	let entry = projectIndex.symbols.get(name);
+	if (!entry) {
+		entry = { definitions: [], references: [] };
+		projectIndex.symbols.set(name, entry);
+	}
+	return entry;
+}
+
+// مرور واحد على نص الملف: كل كلمة بره النصوص والتعليقات، وتعريفاتها
+function addTextToIndex(uri, text) {
+	const path = uri.toString();
+	const names = new Set();
+	for (const occurrence of occurrencesInText(text)) {
+		const entry = symbolEntry(occurrence.word);
+		const location = locationFor(uri, occurrence);
+		entry.references.push(location);
+		if (isDefinitionSite(occurrence)) {
+			entry.definitions.push(location);
+		}
+		names.add(occurrence.word);
+	}
+	projectIndex.fileNames.set(path, names);
+}
+
+function removeFileFromIndex(path) {
+	const names = projectIndex.fileNames.get(path);
+	if (!names) {
+		return;
+	}
+	for (const name of names) {
+		const entry = projectIndex.symbols.get(name);
+		if (!entry) {
+			continue;
+		}
+		entry.definitions = entry.definitions.filter((location) => location.uri.toString() !== path);
+		entry.references = entry.references.filter((location) => location.uri.toString() !== path);
+		if (!entry.definitions.length && !entry.references.length) {
+			projectIndex.symbols.delete(name);
+		}
+	}
+	projectIndex.fileNames.delete(path);
+}
+
+async function indexFile(uri) {
+	const path = uri.toString();
+	const stat = await safeStat(uri);
+	if (!stat) {
+		removeFileFromIndex(path);
+		projectIndex.files.delete(path);
+		return;
+	}
+	const mtime = typeof stat.mtime === 'number' ? stat.mtime : 0;
+	const known = projectIndex.files.get(path);
+	if (known && known.mtime === mtime) {
+		return;
+	}
+	if (typeof stat.size === 'number' && stat.size > PROJECT_MAX_FILE_CHARS) {
+		removeFileFromIndex(path);
+		projectIndex.files.delete(path);
+		return;
+	}
+	if (projectIndex.chars > PROJECT_MAX_TOTAL_CHARS) {
+		return;
+	}
+	const text = await safeRead(uri);
+	if (text === null) {
+		removeFileFromIndex(path);
+		projectIndex.files.delete(path);
+		return;
+	}
+	removeFileFromIndex(path);
+	addTextToIndex(uri, text);
+	projectIndex.chars += text.length - (known ? known.chars || 0 : 0);
+	projectIndex.files.set(path, { uri, mtime, chars: text.length, version: undefined });
+}
+
+async function buildProjectIndex() {
+	let files = [];
+	try {
+		files = (await vscode.workspace.findFiles(PROJECT_GLOB, PROJECT_EXCLUDE, PROJECT_MAX_FILES)) || [];
+	} catch (error) {
+		files = [];
+	}
+	for (const uri of files.slice(0, PROJECT_MAX_FILES)) {
+		if (projectIndex.chars > PROJECT_MAX_TOTAL_CHARS) {
+			break;
+		}
+		await indexFile(uri);
+	}
+}
+
+// البناء lazy: أول ما أي provider يتنادى، مش على التفعيل
+function ensureProjectIndex() {
+	if (projectIndex.built) {
+		return Promise.resolve();
+	}
+	if (projectIndex.loading) {
+		return projectIndex.loading;
+	}
+	projectIndex.loading = buildProjectIndex()
+		.catch(() => {})
+		.then(() => {
+			projectIndex.built = true;
+			projectIndex.loading = null;
+		});
+	return projectIndex.loading;
+}
+
+// الملف المفتوح بيتفهرس من نسخته الحالية (document.version)، من غير قراءة من القرص
+function refreshDocument(document) {
+	const path = document.uri.toString();
+	const known = projectIndex.files.get(path);
+	if (known && known.version === document.version) {
+		return;
+	}
+	const text = document.getText();
+	removeFileFromIndex(path);
+	addTextToIndex(document.uri, text);
+	projectIndex.files.set(path, {
+		uri: document.uri,
+		mtime: known ? known.mtime : 0,
+		chars: text.length,
+		version: document.version
+	});
+}
+
+// استيرادات الملف: `استورد حزمة [ك اسم]` و`من حزمة استورد اسم [ك اسم]`
+function parseImports(text) {
+	const imports = [];
+	for (const raw of String(text).split(/\r?\n/)) {
+		const line = maskCode(raw).trim();
+		if (!line) {
+			continue;
+		}
+		let match = /^استورد\s+([^\s#]+)(?:\s+ك\s+([^\s#]+))?$/.exec(line);
+		if (match) {
+			imports.push({ kind: 'import', spec: match[1], alias: match[2] || null });
+			continue;
+		}
+		match = /^من\s+([^\s#]+)\s+استورد\s+(\*|[^\s#]+)(?:\s+ك\s+([^\s#]+))?$/.exec(line);
+		if (match) {
+			imports.push({ kind: 'from', spec: match[1], name: match[2], alias: match[3] || null });
+		}
+	}
+	return imports;
+}
+
+function importsFor(document) {
+	const key = document.uri.toString() + ':' + document.version;
+	const cached = importsCache.get(key);
+	if (cached) {
+		return cached;
+	}
+	const imports = parseImports(document.getText());
+	importsCache.set(key, imports);
+	return imports;
+}
+
+function lastSegmentOfSpec(spec) {
+	const parts = String(spec).split('.').filter(Boolean);
+	return parts.length ? parts[parts.length - 1] : '';
+}
+
+function importedLocalName(entry) {
+	if (entry.alias) {
+		return entry.alias;
+	}
+	return entry.kind === 'from' ? entry.name : lastSegmentOfSpec(entry.spec);
+}
+
+// النسبي: عدد النقط ناقص واحد طلوع لفوق. النقطي: تدرّج فولدرات من جذر المشروع
+function resolveSpecBase(fromUri, spec) {
+	const text = String(spec || '');
+	let base = null;
+	let parts = [];
+	if (text.startsWith('.')) {
+		let dots = 0;
+		while (text.charAt(dots) === '.') {
+			dots++;
+		}
+		const rest = text.slice(dots);
+		parts = rest ? rest.split('.').filter(Boolean) : [];
+		base = uriDir(fromUri);
+		for (let step = 1; step < dots; step++) {
+			base = uriDir(base);
+		}
+	} else {
+		parts = text.split('.').filter(Boolean);
+		base = workspaceRootUri() || uriDir(fromUri);
+	}
+	if (!base) {
+		return null;
+	}
+	for (const part of parts) {
+		base = vscode.Uri.joinPath(base, part);
+	}
+	return base;
+}
+
+function isBuiltinModule(spec) {
+	const text = String(spec || '');
+	return text.indexOf('.') === -1 && BUILTIN_MODULES.indexOf(text) !== -1;
+}
+
+async function resolveModuleFile(fromUri, spec) {
+	if (!spec || isBuiltinModule(spec)) {
+		return null;
+	}
+	const base = resolveSpecBase(fromUri, spec);
+	if (!base) {
+		return null;
+	}
+	for (const suffix of ['.alif', '.الف']) {
+		const candidate = base.with({ path: base.path + suffix });
+		if (await safeStat(candidate)) {
+			return candidate;
+		}
+	}
+	return null;
+}
+
+async function resolveImportedFile(fromUri, spec, name) {
+	if (!spec || isBuiltinModule(spec) || !name || name === '*') {
+		return resolveModuleFile(fromUri, spec);
+	}
+	const base = resolveSpecBase(fromUri, spec);
+	if (base) {
+		for (const suffix of ['.alif', '.الف']) {
+			const candidate = base.with({ path: base.path + '/' + name + suffix });
+			if (await safeStat(candidate)) {
+				return candidate;
+			}
+		}
+	}
+	// الاسم مش وحدة فرعية، فيمكن يكون رمز جوه الحزمة نفسها
+	return resolveModuleFile(fromUri, spec);
+}
+
+// خريطة الحزمة → ملف بتتحسب مرة واحدة وتتخزن
+async function resolveCached(fromUri, spec, name) {
+	const key = fromUri.toString() + '|' + spec + '|' + (name || '');
+	if (moduleCache.has(key)) {
+		return moduleCache.get(key);
+	}
+	const resolved = name ? await resolveImportedFile(fromUri, spec, name) : await resolveModuleFile(fromUri, spec);
+	moduleCache.set(key, resolved);
+	return resolved;
+}
+
+// لو الكلمة مستوردة: الملف الهدف والاسم اللي بيتدوّر عليه جواه
+async function importedTarget(document, word) {
+	for (const entry of importsFor(document)) {
+		if (importedLocalName(entry) !== word) {
+			continue;
+		}
+		const uri =
+			entry.kind === 'from'
+				? await resolveCached(document.uri, entry.spec, entry.name)
+				: await resolveCached(document.uri, entry.spec, null);
+		if (!uri) {
+			return null;
+		}
+		const name = entry.kind === 'from' && entry.name !== '*' ? entry.name : lastSegmentOfSpec(entry.spec);
+		return { uri, name };
+	}
+	return null;
+}
+
+function projectDefinition(document, word, imported) {
+	if (imported) {
+		const entry = projectIndex.symbols.get(imported.name);
+		const target = imported.uri.toString();
+		if (entry) {
+			const inTarget = entry.definitions.find((location) => location.uri.toString() === target);
+			if (inTarget) {
+				return inTarget;
+			}
+		}
+		// الاسم مش معرّف جوه الملف الهدف: نروح لأول الملف
+		return new vscode.Location(imported.uri, new vscode.Range(0, 0, 0, 0));
+	}
+	const entry = projectIndex.symbols.get(word);
+	if (!entry || !entry.definitions.length) {
+		return undefined;
+	}
+	const self = document.uri.toString();
+	return entry.definitions.find((location) => location.uri.toString() === self) || entry.definitions[0];
+}
+
+function projectReferences(word) {
+	const entry = projectIndex.symbols.get(word);
+	return entry ? entry.references.slice() : [];
+}
+
+// ---------- تحديث الفهرس تدريجيًا ----------
+
+function registerProjectIndex(context) {
+	const reindex = (uri) => {
+		indexFile(uri).catch(() => {});
+	};
+	const forget = (uri) => {
+		const path = uri.toString();
+		removeFileFromIndex(path);
+		projectIndex.files.delete(path);
+		moduleCache.clear();
+	};
+	context.subscriptions.push(
+		vscode.workspace.onDidSaveTextDocument((document) => {
+			if (!projectIndex.built || document.languageId !== 'alif') {
+				return;
+			}
+			const path = document.uri.toString();
+			const text = document.getText();
+			removeFileFromIndex(path);
+			addTextToIndex(document.uri, text);
+			projectIndex.files.set(path, {
+				uri: document.uri,
+				mtime: 0,
+				chars: text.length,
+				version: document.version
+			});
+		}),
+		vscode.workspace.onDidCreateFiles((event) => {
+			moduleCache.clear();
+			for (const uri of (event && event.files) || []) {
+				reindex(uri);
+			}
+		}),
+		vscode.workspace.onDidDeleteFiles((event) => {
+			for (const uri of (event && event.files) || []) {
+				forget(uri);
+			}
+		}),
+		vscode.workspace.onDidRenameFiles((event) => {
+			moduleCache.clear();
+			for (const file of (event && event.files) || []) {
+				if (file && file.oldUri) {
+					forget(file.oldUri);
+				}
+				if (file && file.newUri) {
+					reindex(file.newUri);
+				}
+			}
+		})
+	);
+}
+
+// ---------- تعريف ومراجع المشروع ----------
+
+function registerDefinitionProvider() {
+	return vscode.languages.registerDefinitionProvider('alif', {
+		async provideDefinition(document, position) {
+			const wordRange = document.getWordRangeAtPosition(position, WORD_AT_POSITION);
+			if (!wordRange) {
+				return undefined;
+			}
+			const word = document.getText(wordRange);
+			try {
+				await ensureProjectIndex();
+				refreshDocument(document);
+				const imported = await importedTarget(document, word);
+				return projectDefinition(document, word, imported);
+			} catch (error) {
+				// أي فشل في الفهرس أو الحل بيرجع فاضي بهدوء
+				return undefined;
+			}
+		},
+	});
+}
+
+function registerReferenceProvider() {
+	return vscode.languages.registerReferenceProvider('alif', {
+		async provideReferences(document, position) {
+			const wordRange = document.getWordRangeAtPosition(position, WORD_AT_POSITION);
+			if (!wordRange) {
+				return [];
+			}
+			const word = document.getText(wordRange);
+			try {
+				await ensureProjectIndex();
+				refreshDocument(document);
+				return projectReferences(word);
+			} catch (error) {
+				// الفهرس مش متاح: مفيش مراجع
+				return [];
+			}
+		},
+	});
 }
 
 // ---------- التشخيصات ----------
@@ -939,7 +1585,10 @@ function registerStatusBar(context) {
 // ---------- التفعيل ----------
 
 function activate(context) {
-	context.subscriptions.push(registerHoverProvider());
+	context.subscriptions.push(registerHoverProvider(context));
+	context.subscriptions.push(registerDefinitionProvider());
+	context.subscriptions.push(registerReferenceProvider());
+	registerProjectIndex(context);
 	context.subscriptions.push(registerSignatureHelp());
 	context.subscriptions.push(registerFormatter());
 	context.subscriptions.push(registerFormatCommand());

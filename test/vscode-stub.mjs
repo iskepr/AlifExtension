@@ -71,7 +71,7 @@ export function createVscode() {
 		fsPath: path,
 		path,
 		toString: () => 'file://' + path,
-		with: () => uri(path),
+		with: (change) => uri(change && change.path !== undefined ? change.path : path),
 	});
 
 	const api = {
@@ -207,7 +207,22 @@ export function createVscode() {
 				return record(log.listeners, 'onDidOpenTextDocument');
 			},
 			onDidCloseTextDocument: () => record(log.listeners, 'onDidCloseTextDocument'),
-			onDidSaveTextDocument: () => record(log.listeners, 'onDidSaveTextDocument'),
+			onDidSaveTextDocument: (callback) => {
+				log.handlers.save = callback;
+				return record(log.listeners, 'onDidSaveTextDocument');
+			},
+			onDidCreateFiles: (callback) => {
+				log.handlers.createFiles = callback;
+				return record(log.listeners, 'onDidCreateFiles');
+			},
+			onDidDeleteFiles: (callback) => {
+				log.handlers.deleteFiles = callback;
+				return record(log.listeners, 'onDidDeleteFiles');
+			},
+			onDidRenameFiles: (callback) => {
+				log.handlers.renameFiles = callback;
+				return record(log.listeners, 'onDidRenameFiles');
+			},
 			onDidChangeConfiguration: (callback) => {
 				log.handlers.configChanged = callback;
 				return record(log.listeners, 'onDidChangeConfiguration');
@@ -250,6 +265,14 @@ export function createVscode() {
 			},
 			registerFoldingRangeProvider: (selector, provider) => {
 				log.providers.push({ kind: 'foldingRange', selector, provider });
+				return disposable();
+			},
+			registerDefinitionProvider: (selector, provider) => {
+				log.providers.push({ kind: 'definition', selector, provider });
+				return disposable();
+			},
+			registerReferenceProvider: (selector, provider) => {
+				log.providers.push({ kind: 'references', selector, provider });
 				return disposable();
 			},
 			createDiagnosticCollection: (name) => {
@@ -430,6 +453,13 @@ export function createVscode() {
 				return this;
 			}
 			isTrusted = false;
+		},
+
+		Location: class Location {
+			constructor(uri, range) {
+				this.uri = uri;
+				this.range = range;
+			}
 		},
 
 		Hover: class Hover {

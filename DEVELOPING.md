@@ -12,6 +12,8 @@ initFn = new Function('module', 'exports', 'require', fullSource);
 
 `require` هناك ما بيعرفش غير الوحدات المدمجة (`vscode` وشوية بدائل لـnode) عن طريق سجل وحدات مزيّف، و`_loadESMModule()` بيرمي `ESM modules are not supported in the web worker extension host`. فـ`require('./hover')` لملف جنبه بيفشل بـ`Cannot load module`، و`import` مش شغال خالص — والإضافة هتفضل واقفة على «Activating...» للأبد. عشان كده كل حاجة في ملف واحد بـ`require('vscode')` واحدة.
 
+**خط الأساس اللغوي: ES5-compatible (Chrome 58).** أقل نسخة مدعومة في `engines.vscode` هي `^1.14.0`، وده Electron 1.7 / Chrome 58، فالملف اللي بيتشحن (`src/web.js`) لازم يفضل يتحلل على المحرّك ده: مفيش Unicode property escapes (`\p{...}`)، ولا lookbehind (`(?<=` / `(?<!`)، ولا named groups، ولا optional chaining (`?.`)، ولا nullish coalescing (`??`)، ولا logical assignment، ولا أي API اتضافت بعد Chrome 58 (`globalThis`، `replaceAll`، `Object.fromEntries`، `Object.hasOwn`، `structuredClone`، `Promise.allSettled`، `flatMap`). فيه تست حارس في `test/extension.test.mjs` بيفشل على أي واحدة من دول، والـlookbehind اتسلل مرة في `stripEcho` و`docsParagraphFor` واتشال. لو محتاج تعبير نمطي بحدود كلمات، اعمله بـ`indexOf` مع فحص الحرف اللي قبل واللي بعد، زي `docsParagraphFor`.
+
 **ممنوع أي API من Node.** لا `child_process`، ولا `fs`، ولا `path`، ولا `os`، ولا `process`. أي حاجة محتاجة ملف بتمشي عن طريق `vscode.workspace`. أي API خاص بالديسكتوب مسموح بس جوه حارس `isWeb()`، والحارس لازم يخلّي الميزة شغالة على الديسكتوب وبتقول ليه مش شغالة في المتصفح.
 
 ## اللي اتغيّر عن إضافة الديسكتوب

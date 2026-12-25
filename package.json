@@ -192,7 +192,8 @@
         "editor.fontFamily": "'MiSans Arabic', 'DejaVu Sans Mono', 'Noto Sans Mono', 'Liberation Mono', Consolas, 'Courier New', monospace",
         "editor.unicodeHighlight.ambiguousCharacters": false,
         "editor.unicodeHighlight.nonBasicASCII": false,
-        "editor.unicodeHighlight.invisibleCharacters": false
+        "editor.unicodeHighlight.invisibleCharacters": false,
+        "editor.formatOnType": true
       }
     }
   }

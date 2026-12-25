@@ -331,6 +331,59 @@ function registerFormatter() {
 	});
 }
 
+
+// تنسيق أثناء الكتابة: عند إغلاق قوس أو كتابة النقطتين آخر فاتحة بلوك.
+// بيصلّح السطر الحالي بس، ومش بيلمس حاجة جوه نص أو تعليق.
+function provideOnTypeFormattingEdits(document, position, ch) {
+	if (ch !== ')' && ch !== ':') {
+		return [];
+	}
+	const lineText = document.lineAt(position.line).text;
+	const masked = maskCode(lineText);
+	let text = lineText.replace(/[ \t]+$/, '');
+	if (ch === ')') {
+		const close = text.lastIndexOf(')');
+		if (close !== -1 && masked[close] === ')') {
+			// مفيش مسافة قبل القفل ولا بعد الفتح اللي بيقفل عليه
+			text = text.slice(0, close).replace(/[ \t]+$/, '') + text.slice(close);
+			let depth = 0;
+			let open = -1;
+			for (let i = close; i >= 0; i--) {
+				if (masked[i] === ')') {
+					depth++;
+				} else if (masked[i] === '(') {
+					depth--;
+					if (depth === 0) {
+						open = i;
+						break;
+					}
+				}
+			}
+			if (open !== -1) {
+				text = text.slice(0, open + 1) + text.slice(open + 1).replace(/^[ \t]+/, '');
+			}
+		}
+	} else if (ch === ':') {
+		const colon = text.lastIndexOf(':');
+		if (colon !== -1 && masked[colon] === ':') {
+			text = text.slice(0, colon).replace(/[ \t]+$/, '') + ':' + text.slice(colon + 1).replace(/^[ \t]+/, '');
+		}
+	}
+	if (text === lineText) {
+		return [];
+	}
+	return [vscode.TextEdit.replace(new vscode.Range(position.line, 0, position.line, lineText.length), text)];
+}
+
+function registerOnTypeFormatter() {
+	return vscode.languages.registerOnTypeFormattingEditProvider(
+		'alif',
+		{ provideOnTypeFormattingEdits },
+		')',
+		':'
+	);
+}
+
 function registerFormatCommand() {
 	return vscode.commands.registerCommand('alif.formatDocument', async () => {
 		if (!activeEditor()) {
@@ -2983,6 +3036,9 @@ function activate(context) {
 	registerProjectIndex(context);
 	context.subscriptions.push(registerSignatureHelp());
 	context.subscriptions.push(registerFormatter());
+	if (typeof vscode.languages.registerOnTypeFormattingEditProvider === 'function') {
+		context.subscriptions.push(registerOnTypeFormatter());
+	}
 	context.subscriptions.push(registerFormatCommand());
 	context.subscriptions.push(registerWordCompletion());
 	registerAutoImport(context);

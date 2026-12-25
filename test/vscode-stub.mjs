@@ -288,6 +288,10 @@ export function createVscode() {
 				log.providers.push({ kind: 'references', selector, provider });
 				return disposable();
 			},
+			registerOnTypeFormattingEditProvider: (selector, provider, firstTrigger, moreTriggers) => {
+				log.providers.push({ kind: 'onTypeFormatting', selector, provider, triggers: [firstTrigger].concat(moreTriggers || []) });
+				return disposable();
+			},
 			registerInlayHintsProvider: (selector, provider) => {
 				log.providers.push({ kind: 'inlayHint', selector, provider });
 				return disposable();

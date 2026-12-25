@@ -1669,11 +1669,28 @@ function foldingRangesOf(document) {
 			continue;
 		}
 		// البلوك لازم يفتح بنقطتين في آخر السطر، والسطر اللي بعده متزحزح
-		const masked = maskCode(lines[i]);
-		if (!opener.test(leadingTrim(masked)) || !leadingTrim(masked).endsWith(':')) {
+		const masked = leadingTrim(maskCode(lines[i])).replace(/[ \t]+$/, '');
+		if (!opener.test(masked) || !masked.endsWith(':')) {
 			continue;
 		}
-		const end = blockEndLine(lines, i);
+		let end = blockEndLine(lines, i);
+		// فروع السلسلة (اواذا/والا/خلل) بنفس التزحزح جزء من نفس الطي
+		const baseIndent = indentOf(lines[i]);
+		for (let next = end + 1; next < lines.length; next++) {
+			const branch = leadingTrim(maskCode(lines[next])).replace(/[ \t]+$/, '');
+			if (!branch) {
+				break;
+			}
+			if (indentOf(lines[next]) !== baseIndent || !/^(اواذا|والا|خلل)([\s:]|$)/.test(branch)) {
+				break;
+			}
+			const branchEnd = blockEndLine(lines, next);
+			if (branchEnd <= end) {
+				break;
+			}
+			end = branchEnd;
+			next = end;
+		}
 		if (end > i) {
 			ranges.push({ start: i, end });
 		}
@@ -2427,8 +2444,8 @@ function argumentsInside(line, openIndex) {
 // كل تشخيص بياخد كود ثابت ولينك لصفحة الشرح في وثائق ألف
 function makeDiagnostic(range, message, severity, code) {
 	const diagnostic = new vscode.Diagnostic(range, message, severity);
-	diagnostic.code = code;
-	diagnostic.codeDescription = { href: DOCS_LINK };
+	// VS Code بيعرض اللينك لما الكود يبقى {value,target}، وcodeDescription مش مدعومة
+	diagnostic.code = { value: code, target: vscode.Uri.parse(DOCS_LINK) };
 	return diagnostic;
 }
 

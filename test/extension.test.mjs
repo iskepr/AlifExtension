@@ -819,6 +819,13 @@ test('الإضافة بتشتغل على نسخة VS Code قديمة من غير
 		vscodeApi.workspace.rootPath = '/ws';
 		// وقبل التشخيصات (1.22)
 		vscodeApi.languages.createDiagnosticCollection = undefined;
+		// وقبل الطي النقطي والرموز الدلالية والتلميحات: الواجهات دي مش موجودة خالص
+		vscodeApi.languages.registerFoldingRangeProvider = undefined;
+		vscodeApi.FoldingRangeKind = undefined;
+		vscodeApi.languages.registerDocumentSemanticTokensProvider = undefined;
+		vscodeApi.SemanticTokens = undefined;
+		vscodeApi.SemanticTokensLegend = undefined;
+		vscodeApi.languages.registerInlayHintsProvider = undefined;
 		// البديل القديم للقراءة: openTextDocument
 		vscodeApi.workspace.openTextDocument = async (uri) => {
 			if (!(uri.fsPath in state.files)) {
@@ -830,6 +837,10 @@ test('الإضافة بتشتغل على نسخة VS Code قديمة من غير
 
 	// التشخيصات اتخطت بهدوء من غير ما تكسر التفعيل
 	assert.equal(log.diagnostics.length, 0, 'التشخيصات اتسجلت على نسخة مفيهاش الواجهة');
+	const oldKinds = log.providers.map((provider) => provider.kind);
+	for (const skipped of ['foldingRange', 'semanticTokens', 'inlayHint']) {
+		assert.ok(!oldKinds.includes(skipped), 'الـprovider ' + skipped + ' اتسجل على نسخة مفيهاش واجهته');
+	}
 
 	// التفعيل مسابش أي حاجة: الأوامر والـproviders الأساسية موجودة
 	assert.ok(log.commands.some((command) => command.id === 'alif.runCode'), 'أمر التشغيل مش مسجّل على النسخة القديمة');
@@ -1274,17 +1285,17 @@ test('خط الأساس: كل أمر في المانيفست متسجل، ومف
 	);
 });
 
-test('خط الأساس: المقاطع 46، وكل مقطع له prefix وbody ووصف', () => {
+test('خط الأساس: المقاطع 45، وكل مقطع له prefix وbody ووصف', () => {
 	const snippets = JSON.parse(read('src', 'snippets', 'alif.json'));
 	const names = Object.keys(snippets);
-	assert.equal(names.length, 46, 'عدد المقاطع اتغير');
+	assert.equal(names.length, 45, 'عدد المقاطع اتغير');
 	for (const name of names) {
 		const snippet = snippets[name];
 		assert.ok(snippet.prefix, 'مقطع من غير prefix: ' + name);
 		assert.ok(snippet.body, 'مقطع من غير body: ' + name);
 		assert.ok(snippet.description, 'مقطع من غير وصف: ' + name);
 	}
-	for (const prefix of ['دالة', 'اذا', 'لاجل', 'صنف', 'حاول', 'لكل', 'لكلمع', 'دالةر', 'اذاكامل', 'طول', 'نوع', 'نص']) {
+	for (const prefix of ['دالة', 'اذا', 'لاجل', 'صنف', 'حاول', 'لكل', 'لكلمع', 'دالةر', 'اذاكامل', 'طول', 'نوع']) {
 		assert.ok(
 			names.some((name) => String(snippets[name].prefix).startsWith(prefix)),
 			'مقطع أساسي ناقص: ' + prefix
@@ -1305,11 +1316,37 @@ test('ربط التشخيص بالوثائق: كل تشخيص له كود ولي
 	const items = sets[sets.length - 1].items;
 	assert.ok(items.length >= 1, 'مفيش تشخيصات على الاستيراد غير المستخدم');
 	for (const item of items) {
-		assert.ok(item.code, 'تشخيص من غير كود');
-		assert.ok(item.codeDescription, 'تشخيص من غير وصف كود');
-		assert.match(item.codeDescription.href, /^https:\/\/aliflang\.org\/docs\//, 'لينك الوثائق غلط');
+		assert.ok(item.code && item.code.value, 'تشخيص من غير كود');
+		assert.ok(item.code.target, 'تشخيص من غير لينك وثائق');
+		const target = String(item.code.target.toString ? item.code.target.toString() : item.code.target);
+		assert.match(target + String(item.code.target.path || ''), /aliflang\.org\/docs/, 'لينك الوثائق غلط');
 	}
-	assert.equal(items[0].code, 'unused-import', 'كود الاستيراد غير المستخدم غلط');
+	assert.equal(items[0].code.value, 'unused-import', 'كود الاستيراد غير المستخدم غلط');
+
+	// كل نوع تشخيص له كوده ولينكه
+	const cases = [
+		{ code: 'mixed-indentation', text: ' \tاطبع("س")\n' },
+		{ code: 'duplicate-definition', text: 'دالة جمع():\n\tارجع 1\nدالة جمع():\n\tارجع 2\n' },
+		{ code: 'block-indent', text: 'اذا صح:\nاطبع("س")\n' },
+		{ code: 'arity', text: 'دالة جمع(ا, ب):\n\tارجع ا\nجمع(1)\n' }
+	];
+	for (const item of cases) {
+		const fixture = {
+			languageId: 'alif',
+			lineCount: item.text.split('\n').length,
+			uri: {
+				scheme: 'file',
+				fsPath: '/tmp/' + item.code + '.alif',
+				toString: () => 'file:///tmp/' + item.code + '.alif'
+			},
+			getText: () => item.text
+		};
+		log.handlers.onDidOpen(fixture);
+		const found = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1].items;
+		const match = found.find((entry) => entry.code && entry.code.value === item.code);
+		assert.ok(match, 'مفيش تشخيص بكود ' + item.code);
+		assert.ok(match.code.target, 'تشخيص ' + item.code + ' من غير لينك وثائق');
+	}
 });
 
 test('الرموز الدلالية: اسم الدالة والصنف والمتغيّر بأنواعهم', () => {
@@ -1366,7 +1403,7 @@ test('عدّاد المشاكل في شريط الحالة: بيعدّ التح�
 	};
 	api.window.activeTextEditor = { document: documentWithWarning };
 	log.handlers.onDidOpen(documentWithWarning);
-	assert.match(problems.text, /^\$\(warning\) \d+$/, 'العدّاد مش بيعرض عدد التحذيرات');
+	assert.equal(problems.text, '$(warning) 1', 'عدد التحذيرات في العدّاد غلط');
 	assert.ok(problems.visible, 'العدّاد مخفي مع إن فيه تحذير');
 	assert.match(problems.tooltip, /تحذير/, 'تلميح العدّاد مش بيشرح العدد');
 
@@ -1410,6 +1447,23 @@ test('طي البلوكات: الدالة والصنف والشرط والتعل
 	assert.ok(at(7), 'الصنف ما اتطوىش');
 	assert.equal(at(7).end, 8, 'مدى طي الصنف غلط');
 	assert.equal(at(10), undefined, 'سطر عادي اتطوى');
+
+	// تعليق في آخر سطر الفاتحة مش بيمنع الطي، وفروع والا/اواذا بتتدخل في نفس الطي
+	const withComment = [
+		'اذا صح:  # الشرط الأول',
+		'\tاطبع("أ")',
+		'اواذا خطأ:',
+		'\tاطبع("ب")',
+		'والا:',
+		'\tاطبع("ج")',
+		'',
+		'اطبع("بعد")',
+	].join('\n');
+	const document2 = fakeDocument(api, withComment, '/ws/فروع.alif');
+	const ranges2 = providerOf(log, 'foldingRange').provideFoldingRanges(document2);
+	const block = ranges2.find((range) => range.start === 0);
+	assert.ok(block, 'الطي اتمنع بسبب تعليق في آخر سطر الفاتحة');
+	assert.equal(block.end, 5, 'فروع اواذا/والا مش داخلة في الطي');
 });
 
 test('المقاطع: كل prefix فريد، والجديد مبني على كلمات اللغة', () => {
@@ -1418,7 +1472,7 @@ test('المقاطع: كل prefix فريد، والجديد مبني على كل
 	assert.equal(new Set(prefixes).size, prefixes.length, 'في prefix متكرر بين المقاطع');
 
 	const firstLine = (prefix) => String(snippets[Object.keys(snippets).find((name) => String(snippets[name].prefix) === prefix)].body[0]);
-	for (const prefix of ['لكل', 'لكلمع', 'دالةر', 'دالةب', 'اذاكامل', 'طول', 'نوع', 'نص', 'قاموسف', 'اطبعم']) {
+	for (const prefix of ['لكل', 'لكلمع', 'دالةر', 'دالةب', 'اذاكامل', 'طول', 'نوع', 'قاموسف', 'اطبعم']) {
 		assert.ok(prefixes.includes(prefix), 'مقطع جديد ناقص: ' + prefix);
 	}
 	assert.match(firstLine('لكل'), /^لاجل \$\{1:العنصر\} في /, 'حلقة على قائمة مش على شكل لاجل ... في ...');

@@ -1,0 +1,114 @@
+name: Alif Extension Tests
+
+# اختبارات إضافة ألف (extensions/alif) على كل تغيير:
+# أي تغيير يكسر حاجة في الإضافة يبان هنا قبل ما يتدفع على main.
+
+on:
+  push:
+    paths:
+      - "package.json"
+      - "src/**"
+      - "test/**"
+      - "language-configuration.json"
+      - "CHANGELOG.md"
+      - "README.md"
+      - "LICENSE"
+      - "imgs/**"
+      - ".vscodeignore"
+      - ".github/workflows/extension-ci.yml"
+  pull_request:
+    paths:
+      - "package.json"
+      - "src/**"
+      - "test/**"
+      - "language-configuration.json"
+      - "CHANGELOG.md"
+      - "README.md"
+      - "LICENSE"
+      - "imgs/**"
+      - ".vscodeignore"
+      - ".github/workflows/extension-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alif-extension-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EXT_DIR: "."
+  NODE_VERSION: "22"
+
+jobs:
+  test:
+    name: Test & Package the Extension
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      # ملف واحد CommonJS، وأي خطأ نحوي بيكسر التحميل في المتصفح
+      - name: Syntax Check
+        working-directory: ${{ env.EXT_DIR }}
+        run: node --check src/web.js
+
+      - name: Run Extension Tests
+        run: node --test test/*.test.mjs
+
+      # التغليف هو اللي بيتحط على Open VSX وVS Code Marketplace، فلو وقع هنا يقع قبل النشر
+      - name: Package the VSIX
+        working-directory: ${{ env.EXT_DIR }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          npx --yes @vscode/vsce@4.1.1 package --no-dependencies --out "$GITHUB_WORKSPACE/dist/aliflang.vsix"
+
+      - name: Check What Went Into the VSIX
+        run: |
+          set -euo pipefail
+          unzip -l dist/aliflang.vsix > /tmp/vsix.txt
+          echo "=== محتويات الـvsix ==="
+          cat /tmp/vsix.txt
+
+          # vsce بيصغّر أسماء الملفات جوّه الحزمة (readme.md وLICENSE.txt)
+          for f in package.json src/web.js; do
+            if ! grep -q " extension/$f\$" /tmp/vsix.txt; then
+              echo "::error ::الملف $f مش موجود في الـvsix"
+              exit 1
+            fi
+          done
+          for pattern in ' extension/readme\.md$' ' extension/changelog\.md$' ' extension/license(\.txt)?$'; do
+            if ! grep -qiE "$pattern" /tmp/vsix.txt; then
+              echo "::error ::مفيش ملف مطابق لـ$pattern في الـvsix"
+              exit 1
+            fi
+          done
+
+          # ملفات التطوير وإعدادات نسخة ألف مش بتتنشر على المتاجر
+          if grep -qiE 'extension/(DEVELOPING\.md|app\.defaults\.json|test/)' /tmp/vsix.txt; then
+            echo "::error ::في ملف مستبعد بـ.vscodeignore اتحط في الـvsix"
+            grep -iE 'extension/(DEVELOPING\.md|app\.defaults\.json|test/)' /tmp/vsix.txt
+            exit 1
+          fi
+
+          # رقم الإصدار اللي في الحزمة هو نفسه اللي في المانيفست
+          VERSION="$(jq -r '.version' package.json)"
+          if ! unzip -p dist/aliflang.vsix extension.vsixmanifest | grep -q "Version=\"${VERSION}\""; then
+            echo "::error ::رقم الإصدار في الـvsix مش ${VERSION}"
+            exit 1
+          fi
+
+      - name: Upload VSIX Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aliflang-vsix
+          path: dist/aliflang.vsix
+          retention-days: 7

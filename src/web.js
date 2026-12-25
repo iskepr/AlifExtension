@@ -1,0 +1,1748 @@
+/*---------------------------------------------------------------------------------------------
+ *  الف: دعم لغة الف في VS Code، في الديسكتوب وفي المتصفح.
+ *
+ *  ملف واحد CommonJS بالعمد: مضيف الإضافة في المتصفح بيحمّل الملف بـ new Function،
+ *  و require هناك ما بيعرفش غير vscode، فأي require نسبي أو ES module بيفشل.
+ *  نفس الملف main للديسكتوب و browser للويب، وممنوع فيه أي API من Node.
+ *--------------------------------------------------------------------------------------------*/
+
+const vscode = require('vscode');
+
+
+// ---------- أدوات مشتركة ----------
+
+function isWeb() {
+	// uiKind اتضافت في VS Code 1.40؛ على أي نسخة أقدم مفيش متصفح أصلاً فبنعتبرها ديسكتوب
+	if (!vscode.env || vscode.env.uiKind === undefined || !vscode.UIKind) {
+		return false;
+	}
+	return vscode.env.uiKind === vscode.UIKind.Web;
+}
+
+// `workspace.isTrusted` اتضاف في VS Code 1.56. على أي نسخة أقدم الخاصية مش موجودة،
+// فبنعتبر المجلد غير موثوق بدل ما نفترض العكس، والتشغيل بيقف ويطلب تحديث VS Code.
+function isWorkspaceTrusted() {
+	const trusted = vscode.workspace ? vscode.workspace.isTrusted : undefined;
+	return trusted === true;
+}
+
+function hasWorkspaceTrustApi() {
+	return !!vscode.workspace && typeof vscode.workspace.isTrusted === 'boolean';
+}
+
+// نفس نمط الكلمات اللي في language-configuration.json، عشان العربي يتقسم زي ما المحرر بيقسمه
+const WORD_AT_POSITION = /(-?\d*\.\d\w*)|([\u0600-\u06FFa-zA-Z_][\u0600-\u06FFa-zA-Z0-9_]*)/;
+
+function activeEditor() {
+	const editor = vscode.window.activeTextEditor;
+	return editor && editor.document.languageId === 'alif' ? editor : undefined;
+}
+
+// ---------- التوثيق اللي يظهر عند المرور ----------
+
+const DOCS = {
+	دالة: "دالة تحتوي على مجموعة من الأوامر تُنفذ بالتسلسل.\n\nمثال:\n\nدالة مرحبا(اسم)\n\n    اطبع('السلام عليكم')\n\n    ارجع اسم",
+	اطبع: "دالة لطباعة النصوص في الطرفية.\n\nمثال: اطبع('مرحبا')",
+	ادخل: "دالة لقراءة مدخلات المستخدم.\n\nمثال:\n\nاسم = ادخل('أدخل اسمك: ')",
+	اذا: "أداة لتنفيذ شرط معين، فإذا تحقق يتم تنفيذ الشفرة داخلها.\n\nمثال:\n\nاذا س < ص\n\n    اطبع('س أصغر من ص')",
+	اواذا:
+		"أداة تُستخدم بعد 'اذا' لإضافة شرط جديد يُنفذ في حال لم يتحقق الشرط الأول.\n\nمثال:\n\nاذا س < ص\n\n    اطبع('س أصغر من ص')\n\nاواذا س = ص\n\n    اطبع('س تساوي ص')",
+	والا: "أداة تُستخدم مع 'اذا' و 'اواذا' لتنفيذ شفرة معين في حال لم تتحقق أي من الشروط السابقة.\n\nمثال:\n\nاذا س < ص\n\n    اطبع('س أصغر من ص')\n\nوالا\n\n    اطبع('س أكبر من أو يساوي ص')",
+	لاجل: "حلقة تكرارية تُستخدم لتنفيذ الشفرة عدة مرات بناءً على نطاق محدد.\n\nمثال:\n\nلاجل ب في مدى(10)\n\n    اطبع(ب)\n\nتتكرر الحلقة من 0 إلى 9 يعني 10 مرات، وتطبع قيمة ب في كل تكرار.",
+	ارجع: "دالة تُستخدم داخل الدوال لإرجاع قيمة معينة عند استدعاء الدالة.",
+	استمر:
+		"تُستخدم داخل الحلقات لتخطي التكرار الحالي والانتقال إلى التكرار التالي.\n\nمثال:\n\nاذا س == 4\n\n    س += 3\n\n    استمر",
+	توقف: "تُستخدم داخل الحلقات لإنهاء تنفيذ الحلقة بالكامل عند تحقق شرط معين.\n\nمثال:\n\nاذا س == 4\n\n    س += 3\n\n    توقف",
+	بينما:
+		"حلقة تكرارية تستمر في التنفيذ طالما تحقق الشرط المحدد.\n\nمثال:\n\nس = 0\n\nبينما س < 5\n\n    اطبع(س)\n\n    س += 1",
+	صنف: "يُستخدم لإنشاء كائنات وفق تصاميم محددة (البرمجة الكائنية).\n\nمثال:\n\nصنف شخص\n\n    دالة _تهيئة_(اسم)\n\n        هذا.الاسم = اسم",
+	استورد: "يُستخدم لاستيراد مكتبات خارجية.\n\nمثال:\n\nاستورد تاريخ_هجري",
+	من: "يُستخدم لاستيراد عنصر معين من مكتبة.\n\nمثال:\n\nاستورد غفوة من وقت",
+	نوع: "دالة تُستخدم لمعرفة نوع المتغير.\n\nمثال:\n\nاطبع(نوع(5))",
+	صحيح: "دالة لتحويل النص إلى عدد صحيح.\n\nمثال:\n\nرقم = صحيح('123')",
+	عشري: "دالة لتحويل النص إلى عدد عشري (كسري).\n\nمثال:\n\nرقم = عشري('12.34')",
+	نص: "دالة لتحويل أي قيمة إلى نص.\n\nمثال:\n\nاطبع(نص(123))",
+	طول: "ترجع عدد عناصر النص أو المصفوفة.\n\nمثال:\n\nاطبع(طول('الف'))",
+	مدى: "تُنشئ مدى من الأرقام يُستخدم في الحلقات.\n\nمثال:\n\nلاجل ب في مدى(0, 10)",
+	نهاية: "تُستخدم لإغلاق بلوك صراحةً عند الحاجة.",
+	حاول: "تُستخدم لتجربة شفرة قد يحدث فيها خطأ.\n\nمثال:\n\nحاول\n\n    اطبع(1)\n\nخلل\n\n    اطبع('حصل خطأ')",
+	خلل: "تُنفذ لو حصل خطأ داخل 'حاول'.",
+	".اضف":
+		"يُستخدم لإضافة عنصر جديد إلى المصفوفة.\n\nمثال:\n\nمصفوفة = [4, 'سلام']\n\nمصفوفة.اضف(5)\n\nالنتيجة: [4, 'سلام', 5]",
+	".امسح":
+		"يُستخدم لحذف عنصر معين من المصفوفة.\n\nمثال:\n\nمصفوفة = [4, 'سلام', 5]\n\nمصفوفة.امسح(5)\n\nالنتيجة: [4, 'سلام']",
+	".ادرج":
+		"يُستخدم لإضافة عنصر في موقع معين داخل المصفوفة.\n\nمثال:\n\nمصفوفة = [4, 'سلام']\n\nمصفوفة.ادرج(1, 'صح')\n\nالنتيجة: [4, 'صح', 'سلام']",
+	".مفاتيح":
+		"تُستخدم لاسترجاع مفاتيح الكائن (الفهرس).\n\nمثال:\n\nس = {'أ': 5, 'ب': 7, 'ت': 9}\n\nاطبع(س.مفاتيح())",
+	".هذا": "يشير إلى الكائن الحالي داخل الصنف.",
+	احذف: "يُستخدم لحذف متغير من الذاكرة.\n\nمثال:\n\nس = 5\n\nاحذف س",
+	"+": "عملية حسابية تُستخدم للجمع بين قيمتين.\n\nمثال: 1 + 2 = 3",
+	"-": "عملية حسابية تُستخدم للطرح بين قيمتين.\n\nمثال: 9 - 3 = 6",
+	"*": "عملية حسابية تُستخدم للضرب بين قيمتين.\n\nمثال: 2 * 8 = 16",
+	"\\": "عملية حسابية تُستخدم للقسمة بين قيمتين.\n\nمثال: 9 \\ 3 = 3",
+	"\\\\": "عملية حسابية تُستخدم لإيجاد باقي القسمة.\n\nمثال: 8 \\\\ 5 = 3",
+	"\\*": "عملية حسابية تُستخدم لإيجاد ناتج القسمة بدون باقي.\n\nمثال: 8 \\* 3 = 2",
+	"^": "عملية حسابية تُستخدم لإيجاد القوة.\n\nمثال: 4 ^ 2 = 16",
+	"\\^": "عملية حسابية تُستخدم لإيجاد الجذر.\n\nمثال: \\^ 4 = 2",
+	"==": "عملية مقارنة تُستخدم للتحقق من التساوي بين قيمتين.\n\nمثال: 9 == 9",
+	"!=": "عملية مقارنة تُستخدم للتحقق من عدم التساوي بين قيمتين.\n\nمثال: 9 != 9",
+	">": "عملية مقارنة تُستخدم للتحقق إذا كانت القيمة الأولى أكبر من الثانية.\n\nمثال: 3 > 6",
+	"<": "عملية مقارنة تُستخدم للتحقق إذا كانت القيمة الأولى أصغر من الثانية.\n\nمثال: 6 < 9",
+	">=": "عملية مقارنة تُستخدم للتحقق إذا كانت القيمة الأولى أكبر من أو تساوي الثانية.\n\nمثال: 6 >= 6",
+	"<=": "عملية مقارنة تُستخدم للتحقق إذا كانت القيمة الأولى أصغر من أو تساوي الثانية.\n\nمثال: 9 <= 3",
+	و: "عملية منطقية تُستخدم لربط شرطين بحيث يكون الناتج صحيحًا إذا تحقق الشرطان.\n\nمثال: صح و صح",
+	او: "عملية منطقية تُستخدم لربط شرطين بحيث يكون الناتج صحيحًا إذا تحقق أحد الشرطين.\n\nمثال: صح او خطأ",
+	ليس: "عملية منطقية تُستخدم لعكس قيمة شرط معين.\n\nمثال: ليس خطأ",
+	"=": "تُستخدم لإسناد قيمة إلى متغير.\n\nمثال: س = 9",
+	"+=": "تُستخدم لإعادة الإسناد بإضافة قيمة معينة للمتغير.\n\nمثال: س += 5",
+	"-=": "تُستخدم لإعادة الإسناد بطرح قيمة معينة من المتغير.\n\nمثال: س -= 3",
+	"*=": "تُستخدم لإعادة الإسناد بضرب قيمة معينة في المتغير.\n\nمثال: س *= 2",
+	"\\=": "تُستخدم لإعادة الإسناد بقسمة قيمة معينة على المتغير.\n\nمثال: س \\= 7",
+	"^=": "تُستخدم لإعادة الإسناد برفع المتغير إلى قوة معينة.\n\nمثال: س ^= 3",
+	"\\*=": "تُستخدم لإعادة الإسناد بإيجاد ناتج القسمة بدون باقي.\n\nمثال: س \\*= 7",
+	"\\\\=": "تُستخدم لإعادة الإسناد بإيجاد باقي القسمة.\n\nمثال: س \\\\= 9",
+	في: "تُستخدم للتحقق من وجود عنصر ضمن مجموعة، أو للمرور على عناصرها.\n\nمثال: 7 في [3, 2, 9]",
+	عام: "تُستخدم لجعل متغير عام داخل نطاق معين.\n\nمثال: عام عدد",
+	اصل: "تُستخدم للإشارة إلى الصنف الأب في حالة الوراثة.\n\nمثال: اصل()._تهيئة_(المعاملات)",
+	غفوة: "تُستخدم لتأخير تنفيذ الشفرة لفترة زمنية معينة.\n\nمثال: غفوة(2) # تأخير لمدة ثانيتين",
+	الوقت: "مكتبة الوقت: الوقت.الوقت() ترجع الوقت الحالي بالثواني.",
+	الرياضيات: "مكتبة رياضية: جيب، تجيب، ظل.\n\nمثال:\n\nاستورد جيب من الرياضيات",
+	صح: "القيمة الصحيحة.",
+	خطأ: "القيمة غير الصحيحة.",
+	خطا: "القيمة غير الصحيحة.",
+};
+
+// أسماء الدوال بتتكتب بأشكال مختلفة: .اضف / مفاتيح / الوقت()
+function hoverContentFor(word) {
+	return DOCS['.' + word] || DOCS[word + '()'] || DOCS['.' + word + '()'] || DOCS[word];
+}
+
+// ---------- وثائق اللغة (تغذية الهوفر) ----------
+
+// نفس الملف اللي موقع ألف بيقرا منه. بيتنزّل مرة ويتخزن في globalState بـTTL 7 أيام،
+// والتحديث في الخلفية. الهوفر نفسه عمره ما بيستنى الشبكة: بيقرا الكاش أو المحلي بس.
+const DOCS_URL =
+	'https://raw.githubusercontent.com/alifcommunity/Alif/refs/heads/main/documents/%D8%A5%D8%B1%D8%B4%D8%A7%D8%AF%D8%A7%D8%AA%20%D8%A5%D8%B3%D8%AA%D8%B9%D9%85%D8%A7%D9%84%20%D8%A3%D9%84%D9%81.md';
+const DOCS_CACHE_KEY = 'alif.docsCache';
+const DOCS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DOCS_LINK = 'https://aliflang.org/docs/';
+const DOCS_PARAGRAPH_MAX = 700;
+
+let docsCache = null;
+let docsFetching = false;
+
+function loadDocsCache(context) {
+	const stored = context && context.globalState ? context.globalState.get(DOCS_CACHE_KEY) : undefined;
+	if (stored && typeof stored.text === 'string' && stored.text) {
+		docsCache = { text: stored.text, fetchedAt: Number(stored.fetchedAt) || 0 };
+	}
+}
+
+function docsAreStale() {
+	return !docsCache || Date.now() - docsCache.fetchedAt > DOCS_TTL_MS;
+}
+
+// تنزيل في الخلفية: مفيش await في أي مسار بيوصل للهوفر، وفشل التنزيل مبيغيرش حاجة
+function refreshDocsCache(context) {
+	if (docsFetching || !docsAreStale() || typeof fetch !== 'function') {
+		return;
+	}
+	docsFetching = true;
+	Promise.resolve()
+		.then(() => fetch(DOCS_URL))
+		.then((response) =>
+			response && response.ok !== false && typeof response.text === 'function' ? response.text() : null
+		)
+		.then((text) => {
+			if (!text || typeof text !== 'string') {
+				return undefined;
+			}
+			docsCache = { text, fetchedAt: Date.now() };
+			if (context && context.globalState) {
+				return context.globalState.update(DOCS_CACHE_KEY, docsCache);
+			}
+			return undefined;
+		})
+		.catch(() => {
+			// الشبكة مش متاحة: الكاش القديم أو الخريطة المحلية هما اللي بيشتغلوا
+		})
+		.then(() => {
+			docsFetching = false;
+		});
+}
+
+function escapeRegExp(text) {
+	return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// الفقرة اللي فيها الكلمة: من سطر فاضي قبلها لسطر فاضي بعدها
+function docsParagraphFor(word) {
+	if (!docsCache || !word) {
+		return null;
+	}
+	const text = docsCache.text;
+	const pattern = new RegExp(
+		'(?<![\\u0600-\\u06FF\\w])' + escapeRegExp(word) + '(?![\\u0600-\\u06FF\\w])'
+	);
+	const found = pattern.exec(text);
+	if (!found) {
+		return null;
+	}
+	const before = text.lastIndexOf('\n\n', found.index);
+	const after = text.indexOf('\n\n', found.index + word.length);
+	const start = before === -1 ? 0 : before + 2;
+	const end = after === -1 ? text.length : after;
+	let paragraph = text.slice(start, end).trim();
+	if (!paragraph) {
+		return null;
+	}
+	if (paragraph.length > DOCS_PARAGRAPH_MAX) {
+		paragraph = paragraph.slice(0, DOCS_PARAGRAPH_MAX).trim() + '…';
+	}
+	return paragraph;
+}
+
+function registerHoverProvider(context) {
+	loadDocsCache(context);
+	refreshDocsCache(context);
+	return vscode.languages.registerHoverProvider('alif', {
+		provideHover(document, position) {
+			const wordRange = document.getWordRangeAtPosition(position, WORD_AT_POSITION);
+			if (!wordRange) {
+				return undefined;
+			}
+			const word = document.getText(wordRange);
+			const local = hoverContentFor(word);
+			const fromDocs = docsParagraphFor(word);
+			if (!local && !fromDocs) {
+				return undefined;
+			}
+			const parts = ['**' + word + '**'];
+			if (local) {
+				parts.push(local);
+			}
+			if (fromDocs) {
+				parts.push(fromDocs);
+			}
+			parts.push('[الوثائق](' + DOCS_LINK + ')');
+			const md = new vscode.MarkdownString(parts.join('\n\n'));
+			md.isTrusted = false;
+			return new vscode.Hover(md, wordRange);
+		},
+	});
+}
+
+// ---------- مساعدة التوقيع ----------
+
+const SIGNATURES = {
+	اطبع: { label: 'اطبع(القيمة)', params: ['القيمة المطلوب طباعتها'] },
+	ادخل: { label: 'ادخل(الرسالة)', params: ['الرسالة اللي تظهر للمستخدم'] },
+	مدى: { label: 'مدى(النهاية) أو مدى(البداية, النهاية)', params: ['البداية', 'النهاية'] },
+	نوع: { label: 'نوع(القيمة)', params: ['القيمة'] },
+	طول: { label: 'طول(القيمة)', params: ['النص أو المصفوفة'] },
+	نص: { label: 'نص(القيمة)', params: ['القيمة'] },
+	صحيح: { label: 'صحيح(القيمة)', params: ['النص أو الرقم'] },
+	عشري: { label: 'عشري(القيمة)', params: ['النص أو الرقم'] },
+	غفوة: { label: 'غفوة(الثواني)', params: ['عدد الثواني'] },
+	'الوقت.الوقت': { label: 'الوقت.الوقت()', params: [] },
+};
+
+function registerSignatureHelp() {
+	return vscode.languages.registerSignatureHelpProvider(
+		'alif',
+		{
+			provideSignatureHelp(document, position) {
+				// اسم الدالة اللي قبل القوس الأخير في نفس السطر
+				const line = document.lineAt(position.line).text.slice(0, position.character);
+				const match = /([\u0600-\u06FFA-Za-z_][\u0600-\u06FFA-Za-z0-9_.]*)\s*\(([^()]*)$/.exec(line);
+				if (!match) {
+					return undefined;
+				}
+				const full = match[1];
+				const last = full.split('.').pop();
+				const signature = SIGNATURES[full] || SIGNATURES[last];
+				if (!signature) {
+					return undefined;
+				}
+				const info = new vscode.SignatureInformation(
+					signature.label,
+					new vscode.MarkdownString(DOCS[last] || DOCS['.' + last] || '')
+				);
+				info.parameters = signature.params.map((p) => new vscode.ParameterInformation(p));
+				const help = new vscode.SignatureHelp();
+				help.signatures = [info];
+				help.activeSignature = 0;
+				help.activeParameter = Math.min(
+					(match[2].match(/,/g) || []).length,
+					Math.max(signature.params.length - 1, 0)
+				);
+				return help;
+			},
+		},
+		'(',
+		','
+	);
+}
+
+// ---------- التنسيق ----------
+
+// تنسيق آمن: بيشيل المسافات في آخر السطور ويضغط السطور الفاضية، وبيتكرر بنفس النتيجة
+function provideDocumentFormattingEdits(document) {
+	const text = document.getText();
+	const endsWithNewline = /\r?\n$/.test(text);
+	const lines = text.split(/\r?\n/);
+	const out = [];
+	let blanks = 0;
+
+	for (const line of lines) {
+		const trimmed = line.replace(/[ \t]+$/, '');
+		if (trimmed.trim() === '') {
+			blanks++;
+			if (blanks > 1) {
+				continue;
+			}
+			out.push('');
+			continue;
+		}
+		blanks = 0;
+		out.push(trimmed);
+	}
+	while (out.length && out[out.length - 1] === '') {
+		out.pop();
+	}
+
+	const formatted = out.join('\n') + (endsWithNewline ? '\n' : '');
+	if (formatted === text) {
+		return [];
+	}
+	const full = new vscode.Range(document.positionAt(0), document.positionAt(text.length));
+	return [vscode.TextEdit.replace(full, formatted)];
+}
+
+function registerFormatter() {
+	return vscode.languages.registerDocumentFormattingEditProvider('alif', {
+		provideDocumentFormattingEdits,
+	});
+}
+
+function registerFormatCommand() {
+	return vscode.commands.registerCommand('alif.formatDocument', async () => {
+		if (!activeEditor()) {
+			vscode.window.showInformationMessage('افتح ملف الف الأول.');
+			return;
+		}
+		await vscode.commands.executeCommand('editor.action.formatDocument');
+	});
+}
+
+// ---------- الإكمال ----------
+
+const WORD_PATTERN = /[\u0600-\u06FFa-zA-Z_][\u0600-\u06FFa-zA-Z0-9_]*/g;
+
+// كلمات الملف محفوظة لحد ما الملف يتغير، عشان ما نمرش على النص في كل حرف
+const wordCache = new Map();
+
+function documentWords(document) {
+	const key = document.uri.toString() + ':' + document.version;
+	const cached = wordCache.get(key);
+	if (cached) {
+		return cached;
+	}
+	const text = document.getText();
+	const words = Array.from(new Set(text.match(WORD_PATTERN) || []));
+	const variables = new Set();
+	for (const line of text.split(/\r?\n/)) {
+		const match = /^([\u0600-\u06FFa-zA-Z_][\u0600-\u06FFa-zA-Z0-9_]*)\s*=/.exec(line.trim());
+		if (match) {
+			variables.add(match[1]);
+		}
+	}
+	const result = { words, variables };
+	if (wordCache.size > 40) {
+		wordCache.clear();
+	}
+	wordCache.set(key, result);
+	return result;
+}
+
+function registerWordCompletion() {
+	return vscode.languages.registerCompletionItemProvider('alif', {
+		provideCompletionItems(document) {
+			const { words, variables } = documentWords(document);
+			const items = words.map((word) => {
+				const item = new vscode.CompletionItem(word, vscode.CompletionItemKind.Text);
+				if (variables.has(word)) {
+					item.kind = vscode.CompletionItemKind.Variable;
+				}
+				return item;
+			});
+			// كلمات اللغة نفسها، مش كلمات الملف بس
+			for (const keyword of Object.keys(DOCS)) {
+				if (/^[.\s]/.test(keyword) || /[+*/\\^=<>!]/.test(keyword)) {
+					continue;
+				}
+				const item = new vscode.CompletionItem(keyword, vscode.CompletionItemKind.Keyword);
+				item.documentation = new vscode.MarkdownString(DOCS[keyword]);
+				items.push(item);
+			}
+			return items;
+		},
+	});
+}
+
+function registerAutoImport(context) {
+	const importsMap = {
+		الوقت: 'استورد الوقت',
+		غفوة: 'استورد غفوة من وقت',
+		تاريخ: 'استورد تاريخ',
+		ظل: 'استورد ظل من الرياضيات',
+		جيب: 'استورد جيب من الرياضيات',
+		تجيب: 'استورد تجيب من الرياضيات',
+	};
+
+	context.subscriptions.push(
+		vscode.languages.registerCompletionItemProvider(
+			'alif',
+			{
+				provideCompletionItems(document) {
+					const suggestions = [];
+					const text = document.getText();
+
+					for (const func in importsMap) {
+						const completion = new vscode.CompletionItem(
+							func,
+							vscode.CompletionItemKind.Function
+						);
+						completion.insertText = func + '()';
+						completion.detail = 'مع ' + importsMap[func];
+
+						if (!text.includes(importsMap[func])) {
+							completion.additionalTextEdits = [
+								vscode.TextEdit.insert(
+									new vscode.Position(0, 0),
+									importsMap[func] + '\n'
+								),
+							];
+						}
+
+						suggestions.push(completion);
+					}
+
+					return suggestions;
+				},
+			},
+			'.'
+		)
+	);
+}
+
+// ---------- التعريف والمراجع ----------
+
+// بيمسح النصوص والتعليقات من السطر بمسافات، عشان الفهرسة تفضل بنفس الأعمدة.
+// النص المنسّق `م"..."` استثناء: تعبيرات `{...}` جواه شفرة ألف، فبتفضل مكشوفة للفهرسة.
+function maskString(line, chars, start, quote, interpolated) {
+	let cursor = start + 1;
+	let depth = 0;
+	while (cursor < line.length) {
+		const ch = line[cursor];
+		if (ch === '\\') {
+			chars[cursor] = ' ';
+			if (cursor + 1 < line.length) {
+				chars[cursor + 1] = ' ';
+			}
+			cursor += 2;
+			continue;
+		}
+		if (interpolated && ch === '{') {
+			depth++;
+			cursor++;
+			continue;
+		}
+		if (interpolated && ch === '}' && depth > 0) {
+			depth--;
+			cursor++;
+			continue;
+		}
+		if (depth > 0) {
+			// جوه تعبير: الشفرة تفضل زي ما هي، بس أي نص جواه بيتحجب
+			if (ch === '"' || ch === "'") {
+				chars[cursor] = ' ';
+				cursor = maskString(line, chars, cursor, ch, false);
+				continue;
+			}
+			cursor++;
+			continue;
+		}
+		if (ch === quote) {
+			chars[cursor] = ' ';
+			return cursor + 1;
+		}
+		chars[cursor] = ' ';
+		cursor++;
+	}
+	return cursor;
+}
+
+function maskCode(line) {
+	const chars = line.split('');
+	let index = 0;
+	while (index < line.length) {
+		const ch = line[index];
+		if (ch === '#') {
+			for (; index < chars.length; index++) {
+				chars[index] = ' ';
+			}
+			break;
+		}
+		// النص المنسّق بيفتح بـم قبل علامة التنصيص
+		const formatted = ch === 'م' && line[index + 1] === '"';
+		const quoteAt = formatted ? index + 1 : ch === '"' || ch === "'" ? index : -1;
+		if (quoteAt === -1) {
+			index++;
+			continue;
+		}
+		chars[index] = ' ';
+		if (quoteAt !== index) {
+			chars[quoteAt] = ' ';
+		}
+		index = maskString(line, chars, quoteAt, line[quoteAt], formatted);
+	}
+	return chars.join('');
+}
+
+// كل كلمة في نص بره النصوص والتعليقات، بموقعها بالظبط
+function occurrencesInText(text) {
+	const lines = String(text).split(/\r?\n/);
+	const pattern = new RegExp(WORD_AT_POSITION.source, 'g');
+	const occurrences = [];
+	for (let line = 0; line < lines.length; line++) {
+		const masked = maskCode(lines[line]);
+		pattern.lastIndex = 0;
+		let match;
+		while ((match = pattern.exec(masked)) !== null) {
+			occurrences.push({
+				word: match[0],
+				line,
+				start: match.index,
+				end: match.index + match[0].length,
+				masked
+			});
+		}
+	}
+	return occurrences;
+}
+
+function codeOccurrences(document) {
+	return occurrencesInText(document.getText());
+}
+
+function locationFor(uri, occurrence) {
+	return new vscode.Location(
+		uri,
+		new vscode.Range(occurrence.line, occurrence.start, occurrence.line, occurrence.end)
+	);
+}
+
+function isInsideFunctionParams(masked, position) {
+	const open = masked.indexOf('(');
+	if (open === -1 || position < open) {
+		return false;
+	}
+	const close = masked.indexOf(')', open);
+	return close === -1 ? false : position < close;
+}
+
+function isDefinitionSite(occurrence) {
+	const { masked, start, end } = occurrence;
+	const before = masked.slice(0, start);
+	// اسم الدالة أو الصنف في سطر تعريفه
+	if (/(^|[^\u0600-\u06FF\w])(دالة|صنف)\s+$/.test(before)) {
+		return true;
+	}
+	// معاملات الدالة في سطر تعريفها
+	if (/^\s*دالة(?=\s|\()/.test(masked) && isInsideFunctionParams(masked, start)) {
+		return true;
+	}
+	// إسناد مباشر: س = ... (مش == ولا عملية مركبة زي +=)
+	return /^\s*=(?!=)/.test(masked.slice(end));
+}
+
+// ---------- فهرس المشروع المقلوب ----------
+
+const PROJECT_GLOB = '**/*.{alif,الف,aliflib}';
+const PROJECT_EXCLUDE = '**/{node_modules,.git,dist,out}/**';
+const PROJECT_SUFFIXES = ['.alif', '.الف', '.aliflib'];
+const PROJECT_MAX_FILES = 2000;
+const PROJECT_MAX_FILE_CHARS = 512 * 1024;
+const PROJECT_MAX_TOTAL_CHARS = 16 * 1024 * 1024;
+// مكتبات ألف المدمجة: مش ملفات، فمفيش حاجة نحلها على القرص
+const BUILTIN_MODULES = ['الرياضيات', 'العشوائي', 'النظام', 'نظام_التشغيل', 'الوقت'];
+
+// فهرس واحد للمشروع: اسم → تعريفاته وظهوراته. بيتبني مرة واحدة بأول طلب من أي provider،
+// وبعد كده التعريف بحث هاش والمراجع قائمة جاهزة. التحديث بيتم للملفات اللي اتغيرت بس.
+const projectIndex = {
+	built: false,
+	loading: null,
+	files: new Map(),
+	symbols: new Map(),
+	fileNames: new Map(),
+	chars: 0
+};
+const moduleCache = new Map();
+const importsCache = new Map();
+
+function uriDir(uri) {
+	const path = String(uri.path || '');
+	const cut = path.lastIndexOf('/');
+	return uri.with({ path: cut <= 0 ? '/' : path.slice(0, cut) });
+}
+
+function workspaceRootUri(fromUri) {
+	// في مساحة متعددة الجذور، الجذر هو مجلد الملف نفسه مش أول جذر
+	if (fromUri && typeof vscode.workspace.getWorkspaceFolder === 'function') {
+		const folder = vscode.workspace.getWorkspaceFolder(fromUri);
+		if (folder && folder.uri) {
+			return folder.uri;
+		}
+	}
+	const folders = vscode.workspace.workspaceFolders;
+	if (folders && folders.length && folders[0] && folders[0].uri) {
+		return folders[0].uri;
+	}
+	// النسخ اللي قبل multi-root (1.18) عندها rootPath بس
+	const rootPath = vscode.workspace.rootPath;
+	if (rootPath) {
+		return vscode.Uri.file(rootPath);
+	}
+	return null;
+}
+
+// `workspace.fs` اتضافت في VS Code 1.37. على أي نسخة أقدم بنقرا بـopenTextDocument،
+// وبنعتبر إن كل ملف موجود لأن مفيش طريقة نتحقق بيها من غير ما نفتحه.
+function hasFileSystemApi() {
+	return !!(vscode.workspace.fs && typeof vscode.workspace.fs.stat === 'function' && typeof vscode.workspace.fs.readFile === 'function');
+}
+
+async function safeStat(uri) {
+	if (!hasFileSystemApi()) {
+		return { mtime: 0, legacy: true };
+	}
+	try {
+		return (await vscode.workspace.fs.stat(uri)) || null;
+	} catch (error) {
+		return null;
+	}
+}
+
+async function safeRead(uri) {
+	if (!hasFileSystemApi() || typeof TextDecoder === 'undefined') {
+		try {
+			const document = await vscode.workspace.openTextDocument(uri);
+			return document.getText();
+		} catch (error) {
+			return null;
+		}
+	}
+	try {
+		return new TextDecoder('utf-8').decode(await vscode.workspace.fs.readFile(uri));
+	} catch (error) {
+		return null;
+	}
+}
+
+async function fileExists(uri) {
+	if (hasFileSystemApi()) {
+		return (await safeStat(uri)) !== null;
+	}
+	return (await safeRead(uri)) !== null;
+}
+
+// `Uri.joinPath` اتضافت في 1.45؛ البديل بناء المسار على uri.with
+function joinUri(base, part) {
+	if (vscode.Uri && typeof vscode.Uri.joinPath === 'function') {
+		return vscode.Uri.joinPath(base, part);
+	}
+	const path = String(base.path || '');
+	return base.with({ path: (path === '/' ? '' : path) + '/' + part });
+}
+
+function symbolEntry(name) {
+	let entry = projectIndex.symbols.get(name);
+	if (!entry) {
+		entry = { definitions: [], references: [] };
+		projectIndex.symbols.set(name, entry);
+	}
+	return entry;
+}
+
+// مرور واحد على نص الملف: كل كلمة بره النصوص والتعليقات، وتعريفاتها
+function addTextToIndex(uri, text) {
+	const path = uri.toString();
+	const names = new Set();
+	for (const occurrence of occurrencesInText(text)) {
+		const entry = symbolEntry(occurrence.word);
+		const location = locationFor(uri, occurrence);
+		entry.references.push(location);
+		if (isDefinitionSite(occurrence)) {
+			entry.definitions.push(location);
+		}
+		names.add(occurrence.word);
+	}
+	projectIndex.fileNames.set(path, names);
+}
+
+function removeFileFromIndex(path) {
+	const names = projectIndex.fileNames.get(path);
+	if (!names) {
+		return;
+	}
+	for (const name of names) {
+		const entry = projectIndex.symbols.get(name);
+		if (!entry) {
+			continue;
+		}
+		entry.definitions = entry.definitions.filter((location) => location.uri.toString() !== path);
+		entry.references = entry.references.filter((location) => location.uri.toString() !== path);
+		if (!entry.definitions.length && !entry.references.length) {
+			projectIndex.symbols.delete(name);
+		}
+	}
+	projectIndex.fileNames.delete(path);
+}
+
+async function indexFile(uri) {
+	const path = uri.toString();
+	const stat = await safeStat(uri);
+	if (!stat) {
+		removeFileFromIndex(path);
+		projectIndex.files.delete(path);
+		return;
+	}
+	const mtime = typeof stat.mtime === 'number' ? stat.mtime : 0;
+	const known = projectIndex.files.get(path);
+	if (known && known.mtime === mtime) {
+		return;
+	}
+	if (typeof stat.size === 'number' && stat.size > PROJECT_MAX_FILE_CHARS) {
+		removeFileFromIndex(path);
+		projectIndex.files.delete(path);
+		return;
+	}
+	if (projectIndex.chars > PROJECT_MAX_TOTAL_CHARS) {
+		return;
+	}
+	const text = await safeRead(uri);
+	if (text === null) {
+		removeFileFromIndex(path);
+		projectIndex.files.delete(path);
+		return;
+	}
+	// على النسخ اللي مفيهاش workspace.fs مفيش stat.size، فبنفحص السقف بعد القراءة
+	if (text.length > PROJECT_MAX_FILE_CHARS) {
+		removeFileFromIndex(path);
+		projectIndex.files.delete(path);
+		return;
+	}
+	removeFileFromIndex(path);
+	addTextToIndex(uri, text);
+	projectIndex.chars += text.length - (known ? known.chars || 0 : 0);
+	projectIndex.files.set(path, { uri, mtime, chars: text.length, version: undefined });
+}
+
+async function buildProjectIndex() {
+	let files = [];
+	try {
+		files = (await vscode.workspace.findFiles(PROJECT_GLOB, PROJECT_EXCLUDE, PROJECT_MAX_FILES)) || [];
+	} catch (error) {
+		files = [];
+	}
+	for (const uri of files.slice(0, PROJECT_MAX_FILES)) {
+		if (projectIndex.chars > PROJECT_MAX_TOTAL_CHARS) {
+			break;
+		}
+		await indexFile(uri);
+	}
+}
+
+// البناء lazy: أول ما أي provider يتنادى، مش على التفعيل
+function ensureProjectIndex() {
+	if (projectIndex.built) {
+		return Promise.resolve();
+	}
+	if (projectIndex.loading) {
+		return projectIndex.loading;
+	}
+	projectIndex.loading = buildProjectIndex()
+		.catch(() => {})
+		.then(() => {
+			projectIndex.built = true;
+			projectIndex.loading = null;
+		});
+	return projectIndex.loading;
+}
+
+// الملف المفتوح بيتفهرس من نسخته الحالية (document.version)، من غير قراءة من القرص
+function refreshDocument(document) {
+	const path = document.uri.toString();
+	const known = projectIndex.files.get(path);
+	if (known && known.version === document.version) {
+		return;
+	}
+	const text = document.getText();
+	removeFileFromIndex(path);
+	// نفس سقف الحجم بيتطبق على الملف المفتوح كمان
+	if (text.length > PROJECT_MAX_FILE_CHARS) {
+		projectIndex.files.set(path, {
+			uri: document.uri,
+			mtime: known ? known.mtime : 0,
+			chars: text.length,
+			version: document.version
+		});
+		return;
+	}
+	addTextToIndex(document.uri, text);
+	projectIndex.files.set(path, {
+		uri: document.uri,
+		mtime: known ? known.mtime : 0,
+		chars: text.length,
+		version: document.version
+	});
+}
+
+// استيرادات الملف: `استورد حزمة [ك اسم]` و`من حزمة استورد اسم [ك اسم]`
+function parseImports(text) {
+	const imports = [];
+	for (const raw of String(text).split(/\r?\n/)) {
+		const line = maskCode(raw).trim();
+		if (!line) {
+			continue;
+		}
+		let match = /^استورد\s+([^\s#]+)(?:\s+ك\s+([^\s#]+))?$/.exec(line);
+		if (match) {
+			imports.push({ kind: 'import', spec: match[1], alias: match[2] || null });
+			continue;
+		}
+		match = /^من\s+([^\s#]+)\s+استورد\s+(\*|[^\s#]+)(?:\s+ك\s+([^\s#]+))?$/.exec(line);
+		if (match) {
+			imports.push({ kind: 'from', spec: match[1], name: match[2], alias: match[3] || null });
+		}
+	}
+	return imports;
+}
+
+function importsFor(document) {
+	const key = document.uri.toString() + ':' + document.version;
+	const cached = importsCache.get(key);
+	if (cached) {
+		return cached;
+	}
+	const imports = parseImports(document.getText());
+	importsCache.set(key, imports);
+	return imports;
+}
+
+function lastSegmentOfSpec(spec) {
+	const parts = String(spec).split('.').filter(Boolean);
+	return parts.length ? parts[parts.length - 1] : '';
+}
+
+function importedLocalName(entry) {
+	if (entry.alias) {
+		return entry.alias;
+	}
+	return entry.kind === 'from' ? entry.name : lastSegmentOfSpec(entry.spec);
+}
+
+// النسبي: عدد النقط ناقص واحد طلوع لفوق. النقطي: تدرّج فولدرات من جذر المشروع
+function resolveSpecBase(fromUri, spec) {
+	const text = String(spec || '');
+	let base = null;
+	let parts = [];
+	if (text.startsWith('.')) {
+		let dots = 0;
+		while (text.charAt(dots) === '.') {
+			dots++;
+		}
+		const rest = text.slice(dots);
+		parts = rest ? rest.split('.').filter(Boolean) : [];
+		base = uriDir(fromUri);
+		for (let step = 1; step < dots; step++) {
+			base = uriDir(base);
+		}
+	} else {
+		parts = text.split('.').filter(Boolean);
+		base = workspaceRootUri(fromUri) || uriDir(fromUri);
+	}
+	if (!base) {
+		return null;
+	}
+	for (const part of parts) {
+		base = joinUri(base, part);
+	}
+	return base;
+}
+
+function isBuiltinModule(spec) {
+	const text = String(spec || '');
+	return text.indexOf('.') === -1 && BUILTIN_MODULES.indexOf(text) !== -1;
+}
+
+async function resolveModuleFile(fromUri, spec) {
+	if (!spec || isBuiltinModule(spec)) {
+		return null;
+	}
+	const base = resolveSpecBase(fromUri, spec);
+	if (!base) {
+		return null;
+	}
+	for (const suffix of PROJECT_SUFFIXES) {
+		const candidate = base.with({ path: base.path + suffix });
+		if (await fileExists(candidate)) {
+			return candidate;
+		}
+	}
+	return null;
+}
+
+async function resolveImportedFile(fromUri, spec, name) {
+	if (!spec || isBuiltinModule(spec) || !name || name === '*') {
+		return resolveModuleFile(fromUri, spec);
+	}
+	const base = resolveSpecBase(fromUri, spec);
+	if (base) {
+		for (const suffix of PROJECT_SUFFIXES) {
+			const candidate = base.with({ path: base.path + '/' + name + suffix });
+			if (await fileExists(candidate)) {
+				return candidate;
+			}
+		}
+	}
+	// الاسم مش وحدة فرعية، فيمكن يكون رمز جوه الحزمة نفسها
+	return resolveModuleFile(fromUri, spec);
+}
+
+// خريطة الحزمة → ملف بتتحسب مرة واحدة وتتخزن
+async function resolveCached(fromUri, spec, name) {
+	const key = fromUri.toString() + '|' + spec + '|' + (name || '');
+	if (moduleCache.has(key)) {
+		return moduleCache.get(key);
+	}
+	const resolved = name ? await resolveImportedFile(fromUri, spec, name) : await resolveModuleFile(fromUri, spec);
+	moduleCache.set(key, resolved);
+	return resolved;
+}
+
+// لو الكلمة مستوردة: الملف الهدف والاسم اللي بيتدوّر عليه جواه
+async function importedTarget(document, word) {
+	for (const entry of importsFor(document)) {
+		if (importedLocalName(entry) !== word) {
+			continue;
+		}
+		const uri =
+			entry.kind === 'from'
+				? await resolveCached(document.uri, entry.spec, entry.name)
+				: await resolveCached(document.uri, entry.spec, null);
+		if (!uri) {
+			return null;
+		}
+		const name = entry.kind === 'from' && entry.name !== '*' ? entry.name : lastSegmentOfSpec(entry.spec);
+		return { uri, name, moduleOnly: entry.kind !== 'from' || entry.name === '*' };
+	}
+	return null;
+}
+
+function projectDefinition(document, word, imported) {
+	if (imported) {
+		const entry = projectIndex.symbols.get(imported.name);
+		const target = imported.uri.toString();
+		if (entry) {
+			const inTarget = entry.definitions.find((location) => location.uri.toString() === target);
+			if (inTarget) {
+				return inTarget;
+			}
+		}
+		// استيراد حزمة كاملة: التعريف هو الحزمة نفسها، فأول الملف مقبول.
+		// أما `من ... استورد اسم` فالاسم مش معرّف جوه الملف الهدف، ومنخترعش تعريف.
+		if (imported.moduleOnly) {
+			return new vscode.Location(imported.uri, new vscode.Range(0, 0, 0, 0));
+		}
+		return undefined;
+	}
+	const entry = projectIndex.symbols.get(word);
+	if (!entry || !entry.definitions.length) {
+		return undefined;
+	}
+	const self = document.uri.toString();
+	return entry.definitions.find((location) => location.uri.toString() === self) || entry.definitions[0];
+}
+
+function projectReferences(word) {
+	const entry = projectIndex.symbols.get(word);
+	return entry ? entry.references.slice() : [];
+}
+
+// ---------- تحديث الفهرس تدريجيًا ----------
+
+function isAlifUri(uri) {
+	const path = String((uri && (uri.path || uri.fsPath)) || '').toLowerCase();
+	return PROJECT_SUFFIXES.some((suffix) => path.endsWith(suffix.toLowerCase()));
+}
+
+function registerProjectIndex(context) {
+	const reindex = (uri) => {
+		indexFile(uri).catch(() => {});
+	};
+	const forget = (uri) => {
+		const path = uri.toString();
+		removeFileFromIndex(path);
+		projectIndex.files.delete(path);
+		moduleCache.clear();
+	};
+	const resetIndex = () => {
+		projectIndex.built = false;
+		projectIndex.loading = null;
+		projectIndex.files.clear();
+		projectIndex.symbols.clear();
+		projectIndex.fileNames.clear();
+		projectIndex.chars = 0;
+		moduleCache.clear();
+		importsCache.clear();
+	};
+	const watch = (register, handler) => {
+		if (typeof register === 'function') {
+			context.subscriptions.push(register(handler));
+		}
+	};
+	watch(vscode.workspace.onDidChangeWorkspaceFolders, () => resetIndex());
+	context.subscriptions.push(
+		vscode.workspace.onDidSaveTextDocument((document) => {
+			if (!projectIndex.built || document.languageId !== 'alif') {
+				return;
+			}
+			const path = document.uri.toString();
+			const text = document.getText();
+			removeFileFromIndex(path);
+			addTextToIndex(document.uri, text);
+			projectIndex.files.set(path, {
+				uri: document.uri,
+				mtime: 0,
+				chars: text.length,
+				version: document.version
+			});
+		}),
+	);
+	// أحداث الملفات (1.41): بتتسجل بس لو موجودة
+	watch(vscode.workspace.onDidCreateFiles, (event) => {
+		moduleCache.clear();
+		for (const uri of (event && event.files) || []) {
+			if (isAlifUri(uri)) {
+				reindex(uri);
+			}
+		}
+	});
+	watch(vscode.workspace.onDidDeleteFiles, (event) => {
+		for (const uri of (event && event.files) || []) {
+			forget(uri);
+		}
+	});
+	watch(vscode.workspace.onDidRenameFiles, (event) => {
+		moduleCache.clear();
+		for (const file of (event && event.files) || []) {
+			if (file && file.oldUri) {
+				forget(file.oldUri);
+			}
+			if (file && file.newUri && isAlifUri(file.newUri)) {
+				reindex(file.newUri);
+			}
+		}
+	});
+}
+
+// ---------- تعريف ومراجع المشروع ----------
+
+function registerDefinitionProvider() {
+	return vscode.languages.registerDefinitionProvider('alif', {
+		async provideDefinition(document, position) {
+			const wordRange = document.getWordRangeAtPosition(position, WORD_AT_POSITION);
+			if (!wordRange) {
+				return undefined;
+			}
+			const word = document.getText(wordRange);
+			try {
+				await ensureProjectIndex();
+				refreshDocument(document);
+				const imported = await importedTarget(document, word);
+				return projectDefinition(document, word, imported);
+			} catch (error) {
+				// أي فشل في الفهرس أو الحل بيرجع فاضي بهدوء
+				return undefined;
+			}
+		},
+	});
+}
+
+function registerReferenceProvider() {
+	return vscode.languages.registerReferenceProvider('alif', {
+		async provideReferences(document, position) {
+			const wordRange = document.getWordRangeAtPosition(position, WORD_AT_POSITION);
+			if (!wordRange) {
+				return [];
+			}
+			const word = document.getText(wordRange);
+			try {
+				await ensureProjectIndex();
+				refreshDocument(document);
+				return projectReferences(word);
+			} catch (error) {
+				// الفهرس مش متاح: مفيش مراجع
+				return [];
+			}
+		},
+	});
+}
+
+// ---------- التشخيصات ----------
+
+const BLOCK_OPENERS = ['دالة', 'اذا', 'اواذا', 'والا', 'بينما', 'لاجل', 'صنف', 'حاول', 'خلل'];
+const DEDENT_KEYWORDS = ['والا', 'اواذا', 'خلل', 'نهاية'];
+
+function startsWithKeyword(line, keywords) {
+	const trimmed = line.trim();
+	return keywords.some(
+		(k) =>
+			trimmed === k ||
+			trimmed.startsWith(k + ' ') ||
+			trimmed.startsWith(k + '(') ||
+			trimmed.startsWith(k + ':')
+	);
+}
+
+function indentOf(line) {
+	return line.length - line.trimStart().length;
+}
+
+function computeDiagnostics(document) {
+	const diagnostics = [];
+	const lines = document.getText().split(/\r?\n/);
+
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		const trimmed = line.trim();
+		if (!trimmed || trimmed.startsWith('#')) {
+			continue;
+		}
+		if (!startsWithKeyword(line, BLOCK_OPENERS)) {
+			continue;
+		}
+		// السطر اللي بعد فاتحة البلوك لازم يكون متزحزح، إلا لو البلوك فاضي
+		let next = i + 1;
+		while (next < lines.length && lines[next].trim() === '') {
+			next++;
+		}
+		if (next >= lines.length) {
+			continue;
+		}
+		const nextLine = lines[next];
+		if (startsWithKeyword(nextLine, DEDENT_KEYWORDS)) {
+			continue;
+		}
+		if (indentOf(nextLine) <= indentOf(line)) {
+			diagnostics.push(
+				new vscode.Diagnostic(
+					new vscode.Range(next, 0, next, nextLine.length),
+					`السطر اللي بعد "${trimmed.split(/[\s(]/)[0]}" لازم يكون متزحزح جوه البلوك`,
+					vscode.DiagnosticSeverity.Warning
+				)
+			);
+		}
+	}
+	return diagnostics;
+}
+
+function registerDiagnostics(context) {
+	const collection = vscode.languages.createDiagnosticCollection('alif');
+	context.subscriptions.push(collection);
+
+	const timers = new Map();
+	const run = (document) => {
+		if (document.languageId !== 'alif') {
+			return;
+		}
+		if (document.lineCount > 20000) {
+			collection.delete(document.uri);
+			return;
+		}
+		collection.set(document.uri, computeDiagnostics(document));
+	};
+	// مستنية 250 مللي بعد آخر تعديل، عشان الكتابة السريعة ما تعملش حساب لكل حرف
+	const schedule = (document) => {
+		const key = document.uri.toString();
+		const pending = timers.get(key);
+		if (pending) {
+			clearTimeout(pending);
+		}
+		timers.set(
+			key,
+			setTimeout(() => {
+				timers.delete(key);
+				run(document);
+			}, 250)
+		);
+	};
+
+	context.subscriptions.push(
+		new vscode.Disposable(() => {
+			for (const pending of timers.values()) {
+				clearTimeout(pending);
+			}
+			timers.clear();
+		}),
+		vscode.workspace.onDidChangeTextDocument((event) => schedule(event.document)),
+		vscode.workspace.onDidOpenTextDocument((document) => run(document)),
+		vscode.workspace.onDidCloseTextDocument((document) => collection.delete(document.uri))
+	);
+
+	if (vscode.window.activeTextEditor) {
+		run(vscode.window.activeTextEditor.document);
+	}
+}
+
+// ---------- التشغيل ----------
+
+let terminal = null;
+
+function registerRunCommand() {
+	return vscode.commands.registerCommand('alif.runCode', async () => {
+		const editor = activeEditor();
+		if (!editor) {
+			vscode.window.showInformationMessage('افتح ملف الف الأول.');
+			return;
+		}
+		if (!isWorkspaceTrusted()) {
+			vscode.window.showWarningMessage(
+				hasWorkspaceTrustApi()
+					? 'الإضافة مش بتشغّل كود في مجلد مش موثوق. وثّق المجلد (Trust) الأول وبعدين شغّل.'
+					: 'النسخة دي من VS Code مفيهاش توثيق المجلدات (Workspace Trust، من إصدار 1.56). حدّث VS Code الأول عشان تقدر تشغّل الملف.'
+			);
+			return;
+		}
+		if (isWeb()) {
+			await runInBrowser(editor);
+			return;
+		}
+		await runOnDesktop(editor);
+	});
+}
+
+// على الديسكتوب: مفسّر محلي، ومفيش رجوع صامت للسيرفر لو مش موجود
+async function runOnDesktop(editor) {
+	const document = editor.document;
+	if (document.uri.scheme !== 'file') {
+		vscode.window.showInformationMessage(
+			'المستند ده مش ملف على القرص، فمينفعش يتشغّل بالمفسّر المحلي. احفظه في ملف الأول.'
+		);
+		return;
+	}
+	// المفسّر بيقرا الملف من القرص، فالتعديلات اللي لسه ما اتحفظتش لازم تتحفظ الأول
+	if (document.isUntitled || document.isDirty) {
+		const saved = await document.save();
+		if (!saved) {
+			return;
+		}
+	}
+	const exe = findInterpreter();
+	if (!exe) {
+		const choice = await vscode.window.showWarningMessage(
+			'مفيش مفسّر الف على الجهاز. حدّد مساره في الإعداد alif.interpreterPath، أو شغّل على سيرفر التشغيل.',
+			'افتح الإعداد',
+			'شغّل عبر السيرفر'
+		);
+		if (choice === 'افتح الإعداد') {
+			vscode.commands.executeCommand('workbench.action.openSettings', 'alif.interpreterPath');
+		} else if (choice === 'شغّل عبر السيرفر') {
+			await runInBrowser(editor);
+		}
+		return;
+	}
+	// المستخدم ممكن يقفل التيرمنال، فبنفتح واحد جديد بدل ما نستخدم اللي اتقفل
+	if (terminal && vscode.window.terminals && vscode.window.terminals.indexOf(terminal) === -1) {
+		terminal = null;
+	}
+	if (!terminal) {
+		terminal = vscode.window.createTerminal('الف');
+	}
+	terminal.show();
+	terminal.sendText(shellQuote(exe) + ' ' + shellQuote(document.uri.fsPath));
+}
+
+// اقتباس آمن لمعاملات الشل: cmd بندبل علامة التنصيص، وباورشل بيلفّ بعلامة واحدة، وشل POSIX كمان
+function shellQuote(value) {
+	const text = String(value);
+	const shell = String((vscode.env && vscode.env.shell) || '').toLowerCase();
+	if (/pwsh|powershell/.test(shell)) {
+		return "'" + text.replace(/'/g, "''") + "'";
+	}
+	if (/cmd(\.exe)?$/.test(shell)) {
+		return '"' + text.replace(/"/g, '""') + '"';
+	}
+	// من غير env.shell (قبل 1.37) مفيش طريقة نعرف بيها الشل، والافتراضي اقتباس POSIX
+	// اللي بيشتغل في bash وzsh وPowerShell. على cmd القديم ممكن يحتاج تحديث VS Code.
+	return "'" + text.replace(/'/g, "'\\''") + "'";
+}
+
+// المفسّر المحلي: الإعداد الأول، وبعده أسماء الأداة المعروفة على PATH
+function findInterpreter() {
+	const configured = vscode.workspace.getConfiguration('alif').get('interpreterPath', 'alif') || 'alif';
+	const names = [configured];
+	for (const name of ['alif', 'aliflang', 'alif-lang', 'alef', 'Alef']) {
+		if (names.indexOf(name) === -1) {
+			names.push(name);
+		}
+	}
+	let spawnSync = null;
+	try {
+		// الديسكتوب بس: في المتصفح require مش عارف غير vscode فبيمسك هنا
+		spawnSync = require('child_process').spawnSync;
+	} catch (error) {
+		return null;
+	}
+	for (const name of names) {
+		try {
+			const probe = spawnSync(name, ['--version'], { timeout: 4000, windowsHide: true });
+			if (probe && !probe.error) {
+				return name;
+			}
+		} catch (error) {
+			// جرب الاسم اللي بعده
+		}
+	}
+	return null;
+}
+
+// ---------- التشغيل في المتصفح ----------
+
+const PLAYGROUND_URL = 'wss://alif-playground.onrender.com';
+const PLAYGROUND_TRIES = 4;
+const PLAYGROUND_RETRY_MS = 3000;
+const INPUT_GUARD = 'ادخل';
+
+let playgroundSocket = null;
+let playgroundBusy = false;
+let playgroundRuns = 0;
+let runGeneration = 0;
+
+// اللوحة: مخرج البرنامج بس، من غير فواصل ولا هيدر. لوحة عادية مش تيرمنال،
+// لأن تيرمنال VS Code بيرسم العربي بالترتيب المنطقي من غير bidi فيطلع مقلوب.
+const ERROR_MARK = '\u2716 ';
+const ECHO_LINE = /^\s*-{3,}\s*$/;
+
+let outputChannel = null;
+
+function playgroundChannel() {
+	if (!outputChannel) {
+		outputChannel = vscode.window.createOutputChannel('الف');
+	}
+	return {
+		append: (text) => outputChannel.append(String(text)),
+		appendLine: (text) => outputChannel.appendLine(String(text)),
+		error: (text) => outputChannel.appendLine(ERROR_MARK + String(text)),
+		clear: () => outputChannel.clear(),
+		show: () => outputChannel.show(true),
+		dispose: () => outputChannel.dispose()
+	};
+}
+
+// السيرفر على خطة مجانية وبيصحى بعد سكون، فأول اتصال بياخد وقت: بنستنى ونعيد بدل ما نفشل فورًا
+function connectPlayground(output) {
+	if (typeof WebSocket === 'undefined') {
+		return Promise.reject(new Error('WebSocket مش متاح في البيئة دي'));
+	}
+	return new Promise((resolve, reject) => {
+		let tries = 0;
+		const attempt = () => {
+			tries += 1;
+			let settled = false;
+			const socket = new WebSocket(PLAYGROUND_URL);
+			socket.onopen = () => {
+				settled = true;
+				resolve(socket);
+			};
+			const retry = () => {
+				if (settled) {
+					return;
+				}
+				settled = true;
+				try {
+					socket.close();
+				} catch (error) {
+					// المقبس اللي فشل أصلاً مقفول
+				}
+				if (tries >= PLAYGROUND_TRIES) {
+					reject(new Error('connect'));
+					return;
+				}
+				setTimeout(attempt, PLAYGROUND_RETRY_MS);
+			};
+			socket.onerror = retry;
+			socket.onclose = retry;
+		};
+		attempt();
+	});
+}
+
+function setRunning(running) {
+	playgroundBusy = running;
+	vscode.commands.executeCommand('setContext', 'alif.running', running);
+}
+
+function closePlayground() {
+	if (playgroundSocket) {
+		const socket = playgroundSocket;
+		playgroundSocket = null;
+		socket.onmessage = null;
+		socket.onclose = null;
+		socket.onerror = null;
+		try {
+			socket.close();
+		} catch (error) {
+			// مقفول خلاص
+		}
+	}
+}
+
+function finishRun(output, notice, exitCode) {
+	closePlayground();
+	setRunning(false);
+	if (notice) {
+		output.error(notice);
+	}
+	if (typeof exitCode === 'number' && exitCode !== 0) {
+		output.error('كود الخروج: ' + exitCode);
+	}
+}
+
+// البروتوكول مالوش أمر إيقاف، فالإيقاف عندنا معناه نقفل الاتصال بس
+function stopRun() {
+	// على الديسكتوب: قفل الطرفية بيوقف المفسّر المحلي
+	if (terminal) {
+		terminal.dispose();
+		terminal = null;
+		vscode.window.showInformationMessage('اتقفلت طرفية التشغيل، والمفسّر وقف.');
+		return;
+	}
+	const output = playgroundChannel();
+	if (!playgroundBusy) {
+		vscode.window.showInformationMessage('مفيش برنامج شغال دلوقتي.');
+		return;
+	}
+	runGeneration += 1;
+	finishRun(output, 'اتقفل الاتصال. البرنامج بيكمل على السيرفر لحد ما يخلص، مفيش أمر إيقاف في بروتوكول التشغيل.');
+}
+
+function markErrorLine(editor, text) {
+	if (!editor) {
+		return;
+	}
+	// السطر اللي في أول الرسالة بيطلع 0 في أخطاء النسق، فبنرجع لرقم السطر اللي جوه الأقواس
+	const direct = /السطر\s*(\d+)/.exec(text);
+	const tuple = /\.alif'\s*,\s*(\d+)\s*,\s*(\d+)/.exec(text);
+	const number = direct && Number(direct[1]) > 0 ? Number(direct[1]) : tuple ? Number(tuple[1]) : 0;
+	if (!number) {
+		return;
+	}
+	const line = number - 1;
+	if (!(line >= 0 && line < editor.document.lineCount)) {
+		return;
+	}
+	const decoration = vscode.window.createTextEditorDecorationType({ isWholeLine: true, backgroundColor: 'rgba(255, 80, 80, 0.18)' });
+	editor.setDecorations(decoration, [new vscode.Range(line, 0, line, 0)]);
+	setTimeout(() => decoration.dispose(), 6000);
+	const position = new vscode.Position(line, 0);
+	editor.selection = new vscode.Selection(position, position);
+	editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+}
+
+function askForInput() {
+	vscode.window
+		.showInputBox({ prompt: 'البرنامج مستني إدخال', placeHolder: 'اكتب سطر واحد' })
+		.then((value) => {
+			if (playgroundSocket && playgroundSocket.readyState === 1) {
+				playgroundSocket.send(JSON.stringify({ type: 'input', text: value == null ? '' : value }));
+			}
+		});
+}
+
+// السيرفر بيبعت سطر صدى فيه اسم الملف والتوقيت، وبنشيله عشان اللوحة تفضل مخرج البرنامج بس
+function stripEcho(text) {
+	if (!text) {
+		return text;
+	}
+	return text
+		.split(/(?<=\n)/)
+		.filter((line) => !ECHO_LINE.test(line.replace(/\r?\n$/, '')))
+		.join('');
+}
+
+function handleFrame(raw, editor, output, source) {
+	let frame;
+	try {
+		frame = JSON.parse(raw);
+	} catch (error) {
+		output.append(String(raw));
+		return;
+	}
+	const text = frame && frame.text != null ? String(frame.text) : '';
+	if (frame.type === 'output') {
+		const clean = stripEcho(text);
+		if (clean) {
+			output.append(clean);
+		}
+		// ادخل() بييجي كإطار output من غير سطر جديد، وبنستنى رد المستخدم
+		if (source.indexOf(INPUT_GUARD) !== -1 && text && !/\n$/.test(text)) {
+			askForInput();
+		}
+		return;
+	}
+	if (frame.type === 'error') {
+		output.error(text);
+		markErrorLine(editor, text);
+		return;
+	}
+	if (frame.type === 'done') {
+		const code = frame.exitCode != null ? Number(frame.exitCode) : frame.code != null ? Number(frame.code) : 0;
+		finishRun(output, '', code);
+	}
+}
+
+async function runInBrowser(editor) {
+	const output = playgroundChannel();
+	output.show(true);
+	if (playgroundBusy) {
+		output.appendLine('فيه برنامج شغال بالفعل. اضغط إيقاف الأول.');
+		return;
+	}
+	output.clear();
+	setRunning(true);
+	playgroundRuns += 1;
+	const generation = ++runGeneration;
+	try {
+		if (!playgroundSocket || playgroundSocket.readyState > 1) {
+			playgroundSocket = await connectPlayground(output);
+		}
+	} catch (error) {
+		if (String((error && error.message) || error).indexOf('WebSocket') !== -1) {
+			finishRun(output, 'البيئة دي ما فيهاش WebSocket، فالتشغيل عبر السيرفر مش متاح فيها. شغّل المفسّر المحلي.');
+			return;
+		}
+		finishRun(output, 'مش قادر أوصل بسيرفر التشغيل بعد ' + PLAYGROUND_TRIES + ' محاولات. اتأكد من الإنترنت وجرب تاني.');
+		return;
+	}
+	noteServerReachable();
+	if (generation !== runGeneration) {
+		// المستخدم ضغط إيقاف وهو لسه بيحاول يتصل، فمفيش حاجة تتبعت
+		return;
+	}
+	const socket = playgroundSocket;
+	const source = editor.document.getText();
+	socket.onmessage = (event) => handleFrame(event.data, editor, output, source);
+	socket.onclose = () => {
+		playgroundSocket = null;
+		if (playgroundBusy) {
+			finishRun(output, 'الاتصال بالسيرفر اتقطع قبل ما البرنامج يخلص.');
+		}
+	};
+	socket.send(JSON.stringify({ type: 'run', code: source }));
+}
+
+function registerStopCommand() {
+	return vscode.commands.registerCommand('alif.stopRun', () => stopRun());
+}
+
+// ---------- مثال ----------
+
+const SAMPLE = `# مثال بلغة الف
+اطبع("السلام عليكم يا عالم")
+
+دالة مرحبا(اسم):
+    اطبع("أهلاً يا " + اسم)
+    ارجع صح
+
+مرحبا("محمد")
+
+س = 0
+بينما س < 3:
+    اطبع("العدد:")
+    اطبع(س)
+    س += 1
+
+اذا س == 3:
+    اطبع("تم")
+والا:
+    اطبع("لسه")
+
+# السطر اللي تحت إنجليزي، لازم يفضل من الشمال لليمين
+اطبع("const total = 1 + 2;")
+`;
+
+function registerSampleCommand() {
+	return vscode.commands.registerCommand('alif.openSample', async () => {
+		const document = await vscode.workspace.openTextDocument({ language: 'alif', content: SAMPLE });
+		await vscode.window.showTextDocument(document, { preview: false });
+	});
+}
+
+// ---------- شريط الحالة ----------
+
+// إصدار لغة ألف اللي شغال فعلًا في البيئة دي. على الديسكتوب بنقراه من المفسّر المحلي
+// (`alif --version`). في المتصفح بروتوكول سيرفر التشغيل مالوش إصدار، فبنكتب «الف · سيرفر»
+// بعد أول اتصال ناجح بدل ما نخترع رقم.
+const VERSION_PROBE_TIMEOUT_MS = 4000;
+const alifVersion = { known: false, version: null, command: null, source: null };
+let statusItem = null;
+
+function localVersionInfo() {
+	let spawnSync = null;
+	try {
+		// الديسكتوب بس: في المتصفح require مش عارف غير vscode فبيمسك هنا
+		spawnSync = require('child_process').spawnSync;
+	} catch (error) {
+		return null;
+	}
+	const exe = findInterpreter();
+	if (!exe) {
+		return null;
+	}
+	try {
+		const probe = spawnSync(exe, ['--version'], {
+			timeout: VERSION_PROBE_TIMEOUT_MS,
+			windowsHide: true,
+			encoding: 'utf8'
+		});
+		if (!probe || probe.error) {
+			return null;
+		}
+		const text = String(probe.stdout || '').trim() || String(probe.stderr || '').trim();
+		const match = text.match(/\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?/);
+		if (!match) {
+			return null;
+		}
+		return { version: match[0], command: exe };
+	} catch (error) {
+		return null;
+	}
+}
+
+// بيتنادى عند التفعيل وعند تغيير مسار المفسّر بس، ومفيش أي نداء مع كل حفظ
+function refreshAlifVersion() {
+	if (isWeb()) {
+		// الإصدار في المتصفح مش معروف غير بعد اتصال بالسيرفر، والاتصال بيحصل وقت التشغيل
+		return;
+	}
+	const local = localVersionInfo();
+	alifVersion.known = !!local;
+	alifVersion.version = local ? local.version : null;
+	alifVersion.command = local ? local.command : null;
+	alifVersion.source = local ? 'local' : null;
+}
+
+// أول اتصال ناجح بسيرفر التشغيل: البروتوكول مش بيرجّع رقم إصدار، فبنكتب مصدر الإصدار من غير رقم
+function noteServerReachable() {
+	if (alifVersion.source === 'local') {
+		return;
+	}
+	if (alifVersion.source === 'server') {
+		return;
+	}
+	alifVersion.known = true;
+	alifVersion.source = 'server';
+	renderStatusBar();
+}
+
+function statusText() {
+	if (alifVersion.source === 'local' && alifVersion.version) {
+		return '$(symbol-namespace) الف ' + alifVersion.version;
+	}
+	if (alifVersion.source === 'server') {
+		return '$(symbol-namespace) الف · سيرفر';
+	}
+	return '';
+}
+
+function statusTooltip() {
+	if (alifVersion.source === 'local' && alifVersion.version) {
+		return 'إصدار لغة ألف اللي شغال: ' + alifVersion.version + ' (من المفسّر المحلي: ' + alifVersion.command + ')';
+	}
+	if (alifVersion.source === 'server') {
+		return 'متصل بسيرفر التشغيل. بروتوكول السيرفر مش بيرجّع رقم إصدار، فمفيش رقم هنا.';
+	}
+	return '';
+}
+
+function renderStatusBar() {
+	if (!statusItem) {
+		return;
+	}
+	const editor = vscode.window.activeTextEditor;
+	const text = statusText();
+	if (!editor || editor.document.languageId !== 'alif' || !text) {
+		statusItem.hide();
+		return;
+	}
+	statusItem.text = text;
+	statusItem.tooltip = statusTooltip();
+	statusItem.show();
+}
+
+function registerStatusBar(context) {
+	statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+	context.subscriptions.push(statusItem);
+	refreshAlifVersion();
+	renderStatusBar();
+	context.subscriptions.push(
+		vscode.window.onDidChangeActiveTextEditor(() => renderStatusBar()),
+		vscode.workspace.onDidChangeConfiguration((event) => {
+			if (event.affectsConfiguration('alif.interpreterPath')) {
+				refreshAlifVersion();
+				renderStatusBar();
+			}
+		})
+	);
+}
+
+// ---------- التفعيل ----------
+
+function activate(context) {
+	context.subscriptions.push(registerHoverProvider(context));
+	// كل تسجيل بيتأكد إن الـAPI موجودة، عشان النسخ القديمة تفضل شغالة بباقي الميزات
+	if (typeof vscode.languages.registerDefinitionProvider === 'function') {
+		context.subscriptions.push(registerDefinitionProvider());
+	}
+	if (typeof vscode.languages.registerReferenceProvider === 'function') {
+		context.subscriptions.push(registerReferenceProvider());
+	}
+	registerProjectIndex(context);
+	context.subscriptions.push(registerSignatureHelp());
+	context.subscriptions.push(registerFormatter());
+	context.subscriptions.push(registerFormatCommand());
+	context.subscriptions.push(registerWordCompletion());
+	registerAutoImport(context);
+	// التشخيصات اتضافت في 1.22: بتتسجل بس لو موجودة، وباقي الميزات بتفضل شغالة
+	if (typeof vscode.languages.createDiagnosticCollection === 'function' && typeof vscode.Diagnostic === 'function') {
+		registerDiagnostics(context);
+	}
+	context.subscriptions.push(registerRunCommand());
+	context.subscriptions.push(registerStopCommand());
+	context.subscriptions.push(registerSampleCommand());
+	registerStatusBar(context);
+}
+
+function deactivate() {
+	closePlayground();
+	if (terminal) {
+		terminal.dispose();
+		terminal = null;
+	}
+}
+
+module.exports = { activate, deactivate };

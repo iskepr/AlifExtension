@@ -1,143 +1,194 @@
 {
-    "name": "aliflang",
-    "displayName": "الف",
-    "publisher": "skepr",
-    "description": "إضافة للغة الف مُنظمة للشفرة و مُشغلة لها و تختصر وقت الكتابة",
-    "version": "0.6.7",
-    "icon": "imgs/AlifLogo.png",
-    "main": "src/extension.js",
-    "engines": {
-        "vscode": "^1.50.0"
-    },
-    "activationEvents": [
-        "onDebug"
-    ],
-    "keywords": [
-        "alif",
-        "aliflang",
-        "الف",
-        "arabic",
-        "ar",
-        "arabic programming language",
-        "rtl"
-    ],
-    "categories": [
-        "Programming Languages",
-        "Snippets",
-        "Formatters",
-        "Debuggers",
-        "Linters",
-        "Themes"
-    ],
-    "contributes": {
-        "commands": [
-            {
-                "command": "alif.runCode",
-                "title": "تشغيل الف",
-                "icon": "$(run)"
-            },
-            {
-                "command": "rtl-alif.rtl",
-                "title": "من اليمين لليسار",
-                "icon": "$(debug-step-over)"
-            }
-        ],
-        "iconThemes": [
-            {
-                "id": "alif",
-                "label": "Alif Icons",
-                "path": "src/fileIcons.json"
-            }
-        ],
-        "themes": [
-            {
-                "label": "ثيم الف الليلي",
-                "uiTheme": "vs-dark",
-                "path": "./src/themes/AlifDark.json"
-            }
-        ],
-        "languages": [
-            {
-                "id": "alif",
-                "aliases": [
-                    "Alif",
-                    "aliflib",
-                    "الف"
-                ],
-                "extensions": [
-                    ".alif",
-                    ".aliflib",
-                    ".الف"
-                ],
-                "configuration": "./language-configuration.json"
-            }
-        ],
-        "grammars": [
-            {
-                "language": "alif",
-                "scopeName": "source.alif",
-                "path": "./src/syntaxes/alif.tmLanguage.json"
-            }
-        ],
-        "keybindings": [
-            {
-                "command": "alif.runCode",
-                "key": "alt+shift+r",
-                "mac": "alt+shift+r",
-                "when": "editorLangId == alif"
-            }
-        ],
-        "menus": {
-            "editor/title/run": [
-                {
-                    "command": "alif.runCode",
-                    "when": "editorLangId == alif",
-                    "group": "0_run"
-                }
-            ],
-            "editor/context": [
-                {
-                    "command": "alif.runCode",
-                    "when": "editorLangId == alif",
-                    "group": "0_run"
-                }
-            ],
-            "editor/title": [
-                {
-                    "command": "rtl-alif.rtl",
-                    "when": "editorLangId == alif",
-                    "group": "0_alif"
-                }
-            ]
-        },
-        "snippets": [
-            {
-                "language": "alif",
-                "path": "./src/snippets/alif.json"
-            }
-        ],
-        "configurationDefaults": {
-            "[alif]": {
-                "editor.minimap.enabled": false
-            }
-        },
-        "alif.previewScripts": [
-            "./src/script/preview.js"
-        ]
-    },
-    "scripts": {
-        "lint": "eslint .",
-        "pretest": "npm run lint",
-        "test": "vscode-test"
-    },
-    "repository": {
-        "type": "git",
-        "url": "https://github.com/iskepr/AlifExtension.git"
-    },
-    "dependencies": {
-        "sudo-prompt": "^9.2.1"
-    },
-    "devDependencies": {
-        "@vscode/vsce": "^3.6.0"
+  "name": "aliflang",
+  "displayName": "ألف: لغة البرمجة العربية",
+  "description": "دعم لغة ألف في VS Code: تلوين الشفرة، وشرح الكلمات عند المرور، وإكمال تلقائي، ومساعدة التوقيع، وتنسيق، وتشخيصات، ومقاطع كود، وثيم ليلي، وأيقونات ملفات، ومعاينة من اليمين لليسار.",
+  "publisher": "skepr",
+  "version": "0.8.0",
+  "license": "MIT",
+  "icon": "imgs/icon.png",
+  "homepage": "https://aliflang.org",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/iskepr/AlifExtension.git",
+    "directory": "."
+  },
+  "bugs": {
+    "url": "https://github.com/iskepr/AlifExtension/issues"
+  },
+  "main": "./src/web.js",
+  "browser": "./src/web.js",
+  "engines": {
+    "vscode": "^1.14.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Formatters",
+    "Themes"
+  ],
+  "keywords": [
+    "alif",
+    "aliflang",
+    "الف",
+    "arabic",
+    "arabic programming language",
+    "لغة برمجة عربية",
+    "ar"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": true,
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "كل حاجة بتشتغل ما عدا تشغيل الكود في مجلد مش موثوق: أمر \"تشغيل الملف\" بيقف لحد ما توثّق المجلد."
     }
+  },
+  "activationEvents": [
+    "onLanguage:alif",
+    "onCommand:alif.runCode",
+    "onCommand:alif.stopRun",
+    "onCommand:alif.openSample",
+    "onCommand:alif.formatDocument",
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "alif.runCode",
+        "title": "تشغيل الملف",
+        "category": "Alif",
+        "icon": "$(play)"
+      },
+      {
+        "command": "alif.stopRun",
+        "title": "إيقاف التشغيل",
+        "category": "Alif",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "alif.formatDocument",
+        "title": "نسّق الملف",
+        "category": "Alif",
+        "icon": "$(wand)"
+      },
+      {
+        "command": "alif.openSample",
+        "title": "افتح مثال",
+        "category": "Alif"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "alif.runCode",
+        "key": "alt+shift+r",
+        "mac": "alt+shift+r",
+        "when": "editorLangId == alif"
+      },
+      {
+        "command": "alif.stopRun",
+        "key": "alt+shift+s",
+        "mac": "alt+shift+s",
+        "when": "editorLangId == alif && alif.running"
+      },
+      {
+        "command": "alif.openSample",
+        "key": "alt+shift+a",
+        "mac": "alt+shift+a"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "alif.runCode",
+          "when": "editorLangId == alif",
+          "group": "0_alif@1"
+        },
+        {
+          "command": "alif.stopRun",
+          "when": "editorLangId == alif && alif.running",
+          "group": "0_alif@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "alif.runCode",
+          "when": "editorLangId == alif",
+          "group": "alif@1"
+        },
+        {
+          "command": "alif.formatDocument",
+          "when": "editorLangId == alif",
+          "group": "alif@2"
+        }
+      ]
+    },
+    "iconThemes": [
+      {
+        "id": "alif",
+        "label": "Alif Icons",
+        "path": "./src/fileIcons.json"
+      }
+    ],
+    "themes": [
+      {
+        "label": "ثيم الف الليلي",
+        "uiTheme": "vs-dark",
+        "path": "./src/themes/AlifDark.json"
+      }
+    ],
+    "languages": [
+      {
+        "id": "alif",
+        "aliases": [
+          "Alif",
+          "aliflib",
+          "الف"
+        ],
+        "extensions": [
+          ".alif",
+          ".aliflib",
+          ".الف"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "alif",
+        "scopeName": "source.alif",
+        "path": "./src/syntaxes/alif.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "alif",
+        "path": "./src/snippets/alif.json"
+      }
+    ],
+    "configuration": {
+      "title": "Alif",
+      "properties": {
+        "alif.interpreterPath": {
+          "type": "string",
+          "default": "alif",
+          "scope": "machine-overridable",
+          "markdownDescription": "مسار مفسّر الف. الافتراضي `alif` يعني إنه موجود في `PATH`. بيتستخدم في أمر \"تشغيل الملف\" على الديسكتوب بس."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[alif]": {
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true,
+        "editor.formatOnSave": true,
+        "editor.minimap.enabled": false,
+        "editor.quickSuggestions": {
+          "strings": "on"
+        },
+        "editor.fontFamily": "'MiSans Arabic', 'DejaVu Sans Mono', 'Noto Sans Mono', 'Liberation Mono', Consolas, 'Courier New', monospace",
+        "editor.unicodeHighlight.ambiguousCharacters": false,
+        "editor.unicodeHighlight.nonBasicASCII": false,
+        "editor.unicodeHighlight.invisibleCharacters": false
+      }
+    }
+  }
 }

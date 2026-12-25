@@ -12,6 +12,8 @@ initFn = new Function('module', 'exports', 'require', fullSource);
 
 `require` هناك ما بيعرفش غير الوحدات المدمجة (`vscode` وشوية بدائل لـnode) عن طريق سجل وحدات مزيّف، و`_loadESMModule()` بيرمي `ESM modules are not supported in the web worker extension host`. فـ`require('./hover')` لملف جنبه بيفشل بـ`Cannot load module`، و`import` مش شغال خالص — والإضافة هتفضل واقفة على «Activating...» للأبد. عشان كده كل حاجة في ملف واحد بـ`require('vscode')` واحدة.
 
+**خط الأساس اللغوي: ES5-compatible (Chrome 58).** أقل نسخة مدعومة في `engines.vscode` هي `^1.14.0`، وده Electron 1.7 / Chrome 58، فالملف اللي بيتشحن (`src/web.js`) لازم يفضل يتحلل على المحرّك ده: مفيش Unicode property escapes (`\p{...}`)، ولا lookbehind (`(?<=` / `(?<!`)، ولا named groups، ولا optional chaining (`?.`)، ولا nullish coalescing (`??`)، ولا logical assignment، ولا أي API اتضافت بعد Chrome 58 (`globalThis`، `replaceAll`، `Object.fromEntries`، `Object.hasOwn`، `structuredClone`، `Promise.allSettled`، `flatMap`). فيه تست حارس في `test/extension.test.mjs` بيفشل على أي واحدة من دول، والـlookbehind اتسلل مرة في `stripEcho` و`docsParagraphFor` واتشال. لو محتاج تعبير نمطي بحدود كلمات، اعمله بـ`indexOf` مع فحص الحرف اللي قبل واللي بعد، زي `docsParagraphFor`.
+
 **ممنوع أي API من Node.** لا `child_process`، ولا `fs`، ولا `path`، ولا `os`، ولا `process`. أي حاجة محتاجة ملف بتمشي عن طريق `vscode.workspace`. أي API خاص بالديسكتوب مسموح بس جوه حارس `isWeb()`، والحارس لازم يخلّي الميزة شغالة على الديسكتوب وبتقول ليه مش شغالة في المتصفح.
 
 ## اللي اتغيّر عن إضافة الديسكتوب
@@ -80,4 +82,6 @@ code --install-extension aliflang-*.vsix
 node --test test/*.test.mjs
 ```
 
-الاختبارات بتحمّل `src/web.js` بنفس طريقة مضيف الويب في VS Code (`new Function('module', 'exports', 'require', source)`) مع بديل لوحدة `vscode` في `test/vscode-stub.mjs`، وبعدين بتتأكد إن كل أمر وprovider ومساهمة المانيفست بيوعد بيها متسجّلة فعلًا. ومش بتغلّف حاجة ومش بتلمس حاجة بره المجلد ده، فبتشتغل على Node عادي من غير أي اعتماديات. `.github/workflows/extension-ci.yml` بيشغّلها على كل تغيير في الملفات اللي الإضافة بتشحنها (فلتر `paths` فيه بيسردها)، و`extension-release.yml` بيشغّلها تاني قبل أي إصدار.
+الاختبارات بتحمّل `src/web.js` بنفس طريقة مضيف الويب في VS Code (`new Function('module', 'exports', 'require', source)`) مع بديل لوحدة `vscode` في `test/vscode-stub.mjs`، وبعدين بتتأكد إن كل أمر وprovider ومساهمة المانيفست بيوعد بيها متسجّلة فعلًا. ومش بتغلّف حاجة ومش بتلمس ملفات المشروع نفسه؛ اللي بتعمله إنها تنشئ مجلدات وملفات مؤقتة تحت مجلد النظام المؤقت للتجارب، فبتشتغل على Node عادي من غير أي اعتماديات. المجموعة الحالية 72 تست. لما تضيف provider جديد، ضيفه لقايمة الـproviders في تست خط الأساس في نفس الكوميت. ولما تستخدم API أحدث من Chrome 58، حوّله لبديل متوافق وضيف اسمه ونمطه لقايمة الحارس في نفس الكوميت كمان، لأن الحارس بيدوّر على الأنماط اللي في القايمة بس، فلو الـAPI مش فيها هيعدّي من غير ما يشتكي.
+
+`.github/workflows/extension-ci.yml` بيشغّلها على كل تغيير في الملفات اللي الإضافة بتشحنها (فلتر `paths` فيه بيسردها)، و`extension-release.yml` بيشغّلها تاني قبل أي إصدار.

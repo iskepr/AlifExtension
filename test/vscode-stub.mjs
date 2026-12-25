@@ -50,13 +50,14 @@ export function createVscode() {
 		handlers: {},
 		notices: [],
 		unknown: [],
+		configuration: {},
 	};
 
 	const event = () => disposable();
 
 	const configuration = () => ({
-		get: (_key, fallback) => fallback,
-		has: () => false,
+		get: (key, fallback) => (log.configuration && key in log.configuration ? log.configuration[key] : fallback),
+		has: (key) => !!(log.configuration && key in log.configuration),
 		inspect: () => undefined,
 		update: async () => undefined,
 	});
@@ -107,8 +108,13 @@ export function createVscode() {
 					text: '',
 					tooltip: '',
 					command: undefined,
-					show: () => {},
-					hide: () => {},
+					visible: false,
+					show: function () {
+						this.visible = true;
+					},
+					hide: function () {
+						this.visible = false;
+					},
 					dispose: () => {},
 					alignment: args[0],
 					priority: args[1],
@@ -230,7 +236,19 @@ export function createVscode() {
 			onDidChangeWorkspaceFolders: () => record(log.listeners, 'onDidChangeWorkspaceFolders'),
 		},
 
-		languages: {
+		FoldingRangeKind: { Comment: 'comment', Imports: 'imports', Region: 'region' },
+	SemanticTokens: class SemanticTokens {
+		constructor(data) {
+			this.data = data;
+		}
+	},
+	SemanticTokensLegend: class SemanticTokensLegend {
+		constructor(tokenTypes, tokenModifiers) {
+			this.tokenTypes = tokenTypes;
+			this.tokenModifiers = tokenModifiers;
+		}
+	},
+	languages: {
 			registerHoverProvider: (selector, provider) => {
 				log.providers.push({ kind: 'hover', selector, provider });
 				return disposable();
@@ -259,8 +277,24 @@ export function createVscode() {
 				log.providers.push({ kind: 'codeLens', selector, provider });
 				return disposable();
 			},
+			registerRenameProvider: (selector, provider) => {
+				log.providers.push({ kind: 'rename', selector, provider });
+				return disposable();
+			},
+			registerWorkspaceSymbolProvider: (provider) => {
+				log.providers.push({ kind: 'workspaceSymbol', provider });
+				return disposable();
+			},
+			registerDocumentHighlightProvider: (selector, provider) => {
+				log.providers.push({ kind: 'documentHighlight', selector, provider });
+				return disposable();
+			},
 			registerDocumentSymbolProvider: (selector, provider) => {
 				log.providers.push({ kind: 'documentSymbol', selector, provider });
+				return disposable();
+			},
+			registerDocumentSemanticTokensProvider: (selector, provider, legend) => {
+				log.providers.push({ kind: 'semanticTokens', selector, provider, legend });
 				return disposable();
 			},
 			registerFoldingRangeProvider: (selector, provider) => {
@@ -273,6 +307,18 @@ export function createVscode() {
 			},
 			registerReferenceProvider: (selector, provider) => {
 				log.providers.push({ kind: 'references', selector, provider });
+				return disposable();
+			},
+			registerCallHierarchyProvider: (selector, provider) => {
+				log.providers.push({ kind: 'callHierarchy', selector, provider });
+				return disposable();
+			},
+			registerOnTypeFormattingEditProvider: (selector, provider, firstTrigger, moreTriggers) => {
+				log.providers.push({ kind: 'onTypeFormatting', selector, provider, triggers: [firstTrigger].concat(moreTriggers || []) });
+				return disposable();
+			},
+			registerInlayHintsProvider: (selector, provider) => {
+				log.providers.push({ kind: 'inlayHint', selector, provider });
 				return disposable();
 			},
 			createDiagnosticCollection: (name) => {
@@ -342,6 +388,29 @@ export function createVscode() {
 			compareTo(other) {
 				if (this.line !== other.line) return this.line - other.line;
 				return this.character - other.character;
+			}
+		},
+
+		CallHierarchyItem: class CallHierarchyItem {
+			constructor(kind, name, detail, uri, range, selectionRange) {
+				this.kind = kind;
+				this.name = name;
+				this.detail = detail;
+				this.uri = uri;
+				this.range = range;
+				this.selectionRange = selectionRange;
+			}
+		},
+
+		InlayHintKind: { Type: 1, Parameter: 2 },
+
+		InlayHint: class InlayHint {
+			constructor(position, label, kind) {
+				this.position = position;
+				this.label = label;
+				this.kind = kind;
+				this.paddingLeft = false;
+				this.paddingRight = false;
 			}
 		},
 
@@ -462,6 +531,64 @@ export function createVscode() {
 			}
 		},
 
+		DocumentHighlightKind: { Text: 0, Read: 1, Write: 2 },
+
+		DocumentHighlight: class DocumentHighlight {
+			constructor(range, kind) {
+				this.range = range;
+				this.kind = kind;
+			}
+		},
+
+		SymbolKind: {
+			File: 0,
+			Module: 1,
+			Namespace: 2,
+			Package: 3,
+			Class: 4,
+			Method: 5,
+			Property: 6,
+			Field: 7,
+			Constructor: 8,
+			Enum: 9,
+			Interface: 10,
+			Function: 11,
+			Variable: 12,
+			Constant: 13,
+			String: 14,
+			Number: 15,
+			Boolean: 16,
+			Array: 17,
+			Object: 18,
+			Key: 19,
+			Null: 20,
+			EnumMember: 21,
+			Struct: 22,
+			Event: 23,
+			Operator: 24,
+			TypeParameter: 25,
+		},
+
+		DocumentSymbol: class DocumentSymbol {
+			constructor(name, detail, kind, range, selectionRange) {
+				this.name = name;
+				this.detail = detail;
+				this.kind = kind;
+				this.range = range;
+				this.selectionRange = selectionRange;
+				this.children = [];
+			}
+		},
+
+		SymbolInformation: class SymbolInformation {
+			constructor(name, kind, containerName, location) {
+				this.name = name;
+				this.kind = kind;
+				this.containerName = containerName;
+				this.location = location;
+			}
+		},
+
 		Hover: class Hover {
 			constructor(contents, range) {
 				this.contents = contents;
@@ -514,10 +641,40 @@ export function createVscode() {
 			delete: (range) => ({ range }),
 		},
 
+		CodeActionKind: {
+			Empty: '',
+			QuickFix: 'quickfix',
+			Refactor: 'refactor',
+			RefactorExtract: 'refactor.extract',
+			RefactorInline: 'refactor.inline',
+			RefactorRewrite: 'refactor.rewrite',
+			Source: 'source',
+			SourceOrganizeImports: 'source.organizeImports',
+			SourceFixAll: 'source.fixAll',
+		},
+
+		CodeAction: class CodeAction {
+			constructor(title, kind) {
+				this.title = title;
+				this.kind = kind;
+				this.edit = undefined;
+				this.diagnostics = [];
+			}
+		},
+
 		WorkspaceEdit: class WorkspaceEdit {
-			replace() {}
-			insert() {}
-			delete() {}
+			constructor() {
+				this.edits = [];
+			}
+			replace(uri, range, newText) {
+				this.edits.push({ uri, range, newText });
+			}
+			insert(uri, position, newText) {
+				this.edits.push({ uri, position, newText, insert: true });
+			}
+			delete(uri, range) {
+				this.edits.push({ uri, range, deleted: true });
+			}
 		},
 
 		ThemeColor: class ThemeColor {

@@ -182,15 +182,20 @@ function docsParagraphFor(word) {
 		return null;
 	}
 	const text = docsCache.text;
-	const pattern = new RegExp(
-		'(?<![\\u0600-\\u06FF\\w])' + escapeRegExp(word) + '(?![\\u0600-\\u06FF\\w])'
-	);
-	const found = pattern.exec(text);
-	if (!found) {
+	// بحث بالكلمة بين حدود كلمات، من غير lookbehind لأنها محتاجة محرّك أحدث من أقل نسخة معلنة
+	const isWordChar = (ch) => !!ch && /[\u0600-\u06FFa-zA-Z0-9_]/.test(ch);
+	let found = -1;
+	for (let index = text.indexOf(word); index !== -1; index = text.indexOf(word, index + 1)) {
+		if (!isWordChar(text[index - 1]) && !isWordChar(text[index + word.length])) {
+			found = index;
+			break;
+		}
+	}
+	if (found === -1) {
 		return null;
 	}
-	const before = text.lastIndexOf('\n\n', found.index);
-	const after = text.indexOf('\n\n', found.index + word.length);
+	const before = text.lastIndexOf('\n\n', found);
+	const after = text.indexOf('\n\n', found + word.length);
 	const start = before === -1 ? 0 : before + 2;
 	const end = after === -1 ? text.length : after;
 	let paragraph = text.slice(start, end).trim();
@@ -326,6 +331,61 @@ function registerFormatter() {
 	});
 }
 
+
+// تنسيق أثناء الكتابة: عند إغلاق قوس أو كتابة النقطتين آخر فاتحة بلوك.
+// بيصلّح السطر الحالي بس، ومش بيلمس حاجة جوه نص أو تعليق.
+function provideOnTypeFormattingEdits(document, position, ch) {
+	if (ch !== ')' && ch !== ':') {
+		return [];
+	}
+	const lineText = document.lineAt(position.line).text;
+	const masked = maskCode(lineText);
+	let text = lineText.replace(/[ \t]+$/, '');
+	// الموضع اللي شغّل النداء، مش آخر رمز في السطر
+	const trigger = Math.min(Math.max(position.character - 1, 0), Math.max(text.length - 1, 0));
+	if (ch === ')') {
+		const close = text[trigger] === ')' ? trigger : -1;
+		if (close !== -1 && masked[close] === ')') {
+			// مفيش مسافة قبل القفل ولا بعد الفتح اللي بيقفل عليه
+			text = text.slice(0, close).replace(/[ \t]+$/, '') + text.slice(close);
+			let depth = 0;
+			let open = -1;
+			for (let i = close; i >= 0; i--) {
+				if (masked[i] === ')') {
+					depth++;
+				} else if (masked[i] === '(') {
+					depth--;
+					if (depth === 0) {
+						open = i;
+						break;
+					}
+				}
+			}
+			if (open !== -1) {
+				text = text.slice(0, open + 1) + text.slice(open + 1).replace(/^[ \t]+/, '');
+			}
+		}
+	} else if (ch === ':') {
+		const colon = text[trigger] === ':' ? trigger : -1;
+		if (colon !== -1 && masked[colon] === ':') {
+			text = text.slice(0, colon).replace(/[ \t]+$/, '') + ':' + text.slice(colon + 1).replace(/^[ \t]+/, '');
+		}
+	}
+	if (text === lineText) {
+		return [];
+	}
+	return [vscode.TextEdit.replace(new vscode.Range(position.line, 0, position.line, lineText.length), text)];
+}
+
+function registerOnTypeFormatter() {
+	return vscode.languages.registerOnTypeFormattingEditProvider(
+		'alif',
+		{ provideOnTypeFormattingEdits },
+		')',
+		':'
+	);
+}
+
 function registerFormatCommand() {
 	return vscode.commands.registerCommand('alif.formatDocument', async () => {
 		if (!activeEditor()) {
@@ -350,7 +410,10 @@ function documentWords(document) {
 		return cached;
 	}
 	const text = document.getText();
-	const words = Array.from(new Set(text.match(WORD_PATTERN) || []));
+	// الفاصلة العربية والفاصلة المنقوطة وعلامة الاستفهام علامات ترقيم، فمش جزء من الكلمة
+	const words = Array.from(
+		new Set((text.match(WORD_PATTERN) || []).map((word) => word.replace(/[،؛؟]+$/u, '')))
+	).filter(Boolean);
 	const variables = new Set();
 	for (const line of text.split(/\r?\n/)) {
 		const match = /^([\u0600-\u06FFa-zA-Z_][\u0600-\u06FFa-zA-Z0-9_]*)\s*=/.exec(line.trim());
@@ -366,17 +429,117 @@ function documentWords(document) {
 	return result;
 }
 
+// ---------- الإكمال الأذكى ----------
+
+const LOCAL_SCORE = 900;
+const FILE_SCORE = 700;
+const KEYWORD_SCORE = 500;
+const WORD_SCORE = 400;
+const PROJECT_SCORE = 200;
+// سقف مساهمة عدد الاستخدامات، عشان اسم مستخدم 500 مرة ما يغلبش الأقرب نطاقًا
+const USAGE_CAP = 90;
+
+// أول سطر من شرح الكلمة، للعمود اللي جنب الاقتراح
+function keywordSummary(keyword) {
+	const doc = DOCS[keyword] || '';
+	const first = doc.split('\n').find((line) => line.trim());
+	return first ? first.trim() : '';
+}
+
+// تعريفات الملف مع أسطرها، عشان نعرف الاسم اللي في نفس النطاق
+function documentDefinitions(lines) {
+	const definitions = new Map();
+	for (let i = 0; i < lines.length; i++) {
+		const trimmed = lines[i].trim();
+		if (!trimmed || trimmed.startsWith('#')) {
+			continue;
+		}
+		const match =
+			/^(?:دالة|صنف)\s+([\u0600-\u06FFa-zA-Z0-9_]+)/.exec(trimmed) || /^([\u0600-\u06FFa-zA-Z0-9_]+)\s*=(?!=)/.exec(trimmed);
+		if (!match) {
+			continue;
+		}
+		if (!definitions.has(match[1])) {
+			definitions.set(match[1], []);
+		}
+		definitions.get(match[1]).push(i);
+	}
+	return definitions;
+}
+
+// مدى البلوك اللي السطر جواه، من التزحزح
+function enclosingScope(lines, line) {
+	let cursor = Math.min(Math.max(line, 0), lines.length - 1);
+	while (cursor > 0 && (lines[cursor] || '').trim() === '') {
+		cursor--;
+	}
+	const indent = indentOf(lines[cursor] || '');
+	if (indent === 0) {
+		return { first: 0, last: lines.length - 1 };
+	}
+	let header = cursor - 1;
+	while (header >= 0 && ((lines[header] || '').trim() === '' || indentOf(lines[header]) >= indent)) {
+		header--;
+	}
+	if (header < 0) {
+		return { first: 0, last: lines.length - 1 };
+	}
+	const headerIndent = indentOf(lines[header]);
+	let last = header;
+	for (let i = header + 1; i < lines.length; i++) {
+		if ((lines[i] || '').trim() === '') {
+			continue;
+		}
+		if (indentOf(lines[i]) <= headerIndent) {
+			break;
+		}
+		last = i;
+	}
+	return { first: header + 1, last };
+}
+
+// عدد استخدامات الاسم في المشروع من الفهرس المقلوب، من غير أي مسح للمشروع
+// نوع الاقتراح من نوع الرمز في الفهرس
+function completionKindOf(kind) {
+	if (kind === vscode.SymbolKind.Function) {
+		return vscode.CompletionItemKind.Function;
+	}
+	if (kind === vscode.SymbolKind.Class) {
+		return vscode.CompletionItemKind.Class;
+	}
+	return vscode.CompletionItemKind.Variable;
+}
+
+function projectUsageOf(name) {
+	const entry = projectIndex.symbols.get(name);
+	if (!entry) {
+		return 0;
+	}
+	return Math.min(entry.references.length + entry.definitions.length, USAGE_CAP);
+}
+
 function registerWordCompletion() {
 	return vscode.languages.registerCompletionItemProvider('alif', {
-		provideCompletionItems(document) {
+		provideCompletionItems(document, position) {
+			// الفهرس بيتبني في الخلفية، فالإكمال ما بيستناش قراءة ملفات المشروع
+			ensureProjectIndex().catch(() => {});
 			const { words, variables } = documentWords(document);
-			const items = words.map((word) => {
-				const item = new vscode.CompletionItem(word, vscode.CompletionItemKind.Text);
-				if (variables.has(word)) {
-					item.kind = vscode.CompletionItemKind.Variable;
+			const lines = document.getText().split(/\r?\n/);
+			const definitions = documentDefinitions(lines);
+			const scope = enclosingScope(lines, position ? position.line : 0);
+			const inScope = (name) =>
+				(definitions.get(name) || []).some((line) => line >= scope.first && line <= scope.last);
+			const ranked = [];
+			for (const word of words) {
+				// الكلمة اللي ليها شرح في وثائق اللغة بتيجي من قايمة الكلمات تحت، مع شرحها
+				if (Object.prototype.hasOwnProperty.call(DOCS, word)) {
+					continue;
 				}
-				return item;
-			});
+				const kind = variables.has(word) ? vscode.CompletionItemKind.Variable : vscode.CompletionItemKind.Text;
+				const item = new vscode.CompletionItem(word, kind);
+				const base = inScope(word) ? LOCAL_SCORE : definitions.has(word) ? FILE_SCORE : WORD_SCORE;
+				ranked.push({ item, score: base + projectUsageOf(word) });
+			}
 			// كلمات اللغة نفسها، مش كلمات الملف بس
 			for (const keyword of Object.keys(DOCS)) {
 				if (/^[.\s]/.test(keyword) || /[+*/\\^=<>!]/.test(keyword)) {
@@ -384,9 +547,38 @@ function registerWordCompletion() {
 				}
 				const item = new vscode.CompletionItem(keyword, vscode.CompletionItemKind.Keyword);
 				item.documentation = new vscode.MarkdownString(DOCS[keyword]);
-				items.push(item);
+				item.detail = keywordSummary(keyword);
+				ranked.push({ item, score: KEYWORD_SCORE + projectUsageOf(keyword) });
 			}
-			return items;
+			// أسماء الدوال والأصناف من كل ملفات المشروع، من الفهرس المقلوب
+			const seen = new Set(words);
+			for (const [name, entry] of projectIndex.symbols) {
+				if (!entry.definitions.length || seen.has(name)) {
+					continue;
+				}
+				if (Object.prototype.hasOwnProperty.call(DOCS, name)) {
+					continue;
+				}
+				const item = new vscode.CompletionItem(name, completionKindOf(entry.kind));
+				const spec = importSpecFor(document.uri, entry.definitions[0].uri);
+				if (spec) {
+					item.detail = 'من ' + spec;
+				}
+				ranked.push({ item, score: PROJECT_SCORE + projectUsageOf(name) });
+			}
+			ranked.sort((a, b) => {
+				if (b.score !== a.score) {
+					return b.score - a.score;
+				}
+				const left = String(a.item.label);
+				const right = String(b.item.label);
+				return left < right ? -1 : left > right ? 1 : 0;
+			});
+			// الترتيب اللي حسبناه هو اللي بيتعرض، مش ترتيب VS Code الافتراضي
+			ranked.forEach((entry, index) => {
+				entry.item.sortText = String(index).padStart(5, '0');
+			});
+			return ranked.map((entry) => entry.item);
 		},
 	});
 }
@@ -537,6 +729,19 @@ function codeOccurrences(document) {
 	return occurrencesInText(document.getText());
 }
 
+// المدى ده كود فعلًا؟ النصوص والتعليقات بتتقنّع، فمش بتبان في الظهورات
+function isCodeRange(document, range) {
+	if (!range) {
+		return false;
+	}
+	return codeOccurrences(document).some(
+		(occurrence) =>
+			occurrence.line === range.start.line &&
+			occurrence.start === range.start.character &&
+			occurrence.end === range.end.character
+	);
+}
+
 function locationFor(uri, occurrence) {
 	return new vscode.Location(
 		uri,
@@ -576,8 +781,12 @@ const PROJECT_SUFFIXES = ['.alif', '.الف', '.aliflib'];
 const PROJECT_MAX_FILES = 2000;
 const PROJECT_MAX_FILE_CHARS = 512 * 1024;
 const PROJECT_MAX_TOTAL_CHARS = 16 * 1024 * 1024;
-// مكتبات ألف المدمجة: مش ملفات، فمفيش حاجة نحلها على القرص
-const BUILTIN_MODULES = ['الرياضيات', 'العشوائي', 'النظام', 'نظام_التشغيل', 'الوقت'];
+// وحدات ألف المدمجة في الـC: مفيش لها ملف خالص، فمفيش داعي ندوّر على القرص
+const NATIVE_MODULES = ['الوقت', 'الرياضيات', 'واجهة_نظام_يونكس', 'واجهة_نظام_ويندوز', '_ورد'];
+// مكتبات مدمجة ليها ملفات في مجلد library جنب المفسّر
+const LIBRARY_MODULES = ['العشوائي', 'نظام_التشغيل', 'التبادل', 'برمجيات_الترميز', 'النظام'];
+// أي اسم من دول مش ملف مشروع، فمفيش معنى لحله في مساحة العمل
+const BUILTIN_MODULES = NATIVE_MODULES.concat(LIBRARY_MODULES);
 
 // فهرس واحد للمشروع: اسم → تعريفاته وظهوراته. بيتبني مرة واحدة بأول طلب من أي provider،
 // وبعد كده التعريف بحث هاش والمراجع قائمة جاهزة. التحديث بيتم للملفات اللي اتغيرت بس.
@@ -587,6 +796,7 @@ const projectIndex = {
 	files: new Map(),
 	symbols: new Map(),
 	fileNames: new Map(),
+	imports: new Map(),
 	chars: 0
 };
 const moduleCache = new Map();
@@ -670,13 +880,24 @@ function joinUri(base, part) {
 function symbolEntry(name) {
 	let entry = projectIndex.symbols.get(name);
 	if (!entry) {
-		entry = { definitions: [], references: [] };
+		entry = { definitions: [], references: [], fileKinds: new Map() };
 		projectIndex.symbols.set(name, entry);
 	}
 	return entry;
 }
 
 // مرور واحد على نص الملف: كل كلمة بره النصوص والتعليقات، وتعريفاتها
+function definitionKind(occurrence) {
+	const before = occurrence.masked.slice(0, occurrence.start);
+	if (/(^|[^\u0600-\u06FF\w])دالة\s+$/.test(before)) {
+		return vscode.SymbolKind.Function;
+	}
+	if (/(^|[^\u0600-\u06FF\w])صنف\s+$/.test(before)) {
+		return vscode.SymbolKind.Class;
+	}
+	return vscode.SymbolKind.Variable;
+}
+
 function addTextToIndex(uri, text) {
 	const path = uri.toString();
 	const names = new Set();
@@ -686,10 +907,24 @@ function addTextToIndex(uri, text) {
 		entry.references.push(location);
 		if (isDefinitionSite(occurrence)) {
 			entry.definitions.push(location);
+			// نوع الرمز بيتخزن لكل ملف، عشان يتعاد حسابه لما ملف يتشال أو يتفهرس تاني
+			entry.fileKinds.set(path, definitionKind(occurrence));
+			if (!entry.kind) {
+				entry.kind = entry.fileKinds.get(path);
+			}
 		}
 		names.add(occurrence.word);
 	}
 	projectIndex.fileNames.set(path, names);
+	// أسماء الاستيراد المحلية لكل ملف، عشان إعادة التسمية تعرف مين بيعتمد على الاسم
+	const imported = new Set();
+	for (const entry of parseImports(text)) {
+		const local = importedLocalName(entry);
+		if (local) {
+			imported.add(local);
+		}
+	}
+	projectIndex.imports.set(path, imported);
 }
 
 function removeFileFromIndex(path) {
@@ -704,11 +939,16 @@ function removeFileFromIndex(path) {
 		}
 		entry.definitions = entry.definitions.filter((location) => location.uri.toString() !== path);
 		entry.references = entry.references.filter((location) => location.uri.toString() !== path);
+		// النوع بيتعاد حسابه من الملفات اللي لسه فيها تعريف، ما يفضلش نوع ملف اتشال
+		entry.fileKinds.delete(path);
+		const remainingKind = entry.fileKinds.values().next();
+		entry.kind = remainingKind.done ? undefined : remainingKind.value;
 		if (!entry.definitions.length && !entry.references.length) {
 			projectIndex.symbols.delete(name);
 		}
 	}
 	projectIndex.fileNames.delete(path);
+	projectIndex.imports.delete(path);
 }
 
 async function indexFile(uri) {
@@ -810,22 +1050,112 @@ function refreshDocument(document) {
 	});
 }
 
-// استيرادات الملف: `استورد حزمة [ك اسم]` و`من حزمة استورد اسم [ك اسم]`
+// استيرادات الملف: `استورد حزمة [ك اسم]` و`من حزمة استورد اسم [ك اسم]`.
+// القراءة بالكلمات مش بالسطور، فالاستيراد اللي اتقسم على سطرين بيتقرا عادي.
 function parseImports(text) {
 	const imports = [];
-	for (const raw of String(text).split(/\r?\n/)) {
-		const line = maskCode(raw).trim();
-		if (!line) {
+	const source = String(text);
+	// كل سطر بيتقنّع لوحده، وطول السطر بيفضل زي ما هو، فالأعمدة بتتحسب صح حتى مع CRLF
+	const maskedLines = source.split(/\r?\n/).map((line) => maskCode(line));
+	const masked = maskedLines.join('\n');
+	const lineStarts = [];
+	let offset = 0;
+	for (const line of maskedLines) {
+		lineStarts.push(offset);
+		offset += line.length + 1;
+	}
+	// بحث ثنائي على بدايات الأسطر، فحساب الموضع مش بيكبر مع عدد الأسطر
+	const lineOf = (index) => {
+		let low = 0;
+		let high = lineStarts.length - 1;
+		while (low < high) {
+			const middle = (low + high + 1) >> 1;
+			if (lineStarts[middle] <= index) {
+				low = middle;
+			} else {
+				high = middle - 1;
+			}
+		}
+		return low;
+	};
+	const positionOf = (index) => {
+		const line = lineOf(index);
+		return { line, character: index - lineStarts[line] };
+	};
+
+	const tokens = [];
+	const tokenPattern = /\S+/g;
+	let found;
+	while ((found = tokenPattern.exec(masked)) !== null) {
+		tokens.push({ text: found[0], index: found.index });
+	}
+	// اسم الحزمة أو العنصر: مش كلمة من كلمات الاستيراد، ومفيهوش علامات اقتباس
+	const usable = (token) =>
+		!!token && !/^(استورد|من|ك)$/.test(token.text) && !/[#"']/.test(token.text);
+	// بعد آخر جزء من الاستيراد مفيش كلام تاني على نفس السطر، وإلا يبقى الاستيراد مشوّه
+	const lineEndsAfter = (index, token) => !token || lineOf(token.index) !== lineOf(index);
+
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i].text;
+		if (token === 'استورد') {
+			const spec = tokens[i + 1];
+			if (!usable(spec)) {
+				continue;
+			}
+			let alias = null;
+			let lastIndex = i + 1;
+			const aliasKeyword = tokens[i + 2];
+			if (aliasKeyword && aliasKeyword.text === 'ك' && lineOf(aliasKeyword.index) === lineOf(spec.index)) {
+				const aliasName = tokens[i + 3];
+				if (!usable(aliasName) || lineOf(aliasName.index) !== lineOf(spec.index)) {
+					continue;
+				}
+				alias = aliasName.text;
+				lastIndex = i + 3;
+			}
+			if (!lineEndsAfter(tokens[lastIndex].index, tokens[lastIndex + 1])) {
+				continue;
+			}
+			imports.push({
+				kind: 'import',
+				spec: spec.text,
+				alias,
+				at: positionOf(spec.index),
+				start: positionOf(tokens[i].index),
+				end: positionOf(tokens[lastIndex].index + tokens[lastIndex].text.length)
+			});
 			continue;
 		}
-		let match = /^استورد\s+([^\s#]+)(?:\s+ك\s+([^\s#]+))?$/.exec(line);
-		if (match) {
-			imports.push({ kind: 'import', spec: match[1], alias: match[2] || null });
-			continue;
-		}
-		match = /^من\s+([^\s#]+)\s+استورد\s+(\*|[^\s#]+)(?:\s+ك\s+([^\s#]+))?$/.exec(line);
-		if (match) {
-			imports.push({ kind: 'from', spec: match[1], name: match[2], alias: match[3] || null });
+		if (token === 'من') {
+			const spec = tokens[i + 1];
+			const keyword = tokens[i + 2];
+			const name = tokens[i + 3];
+			if (!usable(spec) || !keyword || keyword.text !== 'استورد' || !usable(name)) {
+				continue;
+			}
+			let alias = null;
+			let lastIndex = i + 3;
+			const aliasKeyword = tokens[i + 4];
+			if (aliasKeyword && aliasKeyword.text === 'ك' && lineOf(aliasKeyword.index) === lineOf(name.index)) {
+				const aliasName = tokens[i + 5];
+				if (!usable(aliasName) || lineOf(aliasName.index) !== lineOf(name.index)) {
+					continue;
+				}
+				alias = aliasName.text;
+				lastIndex = i + 5;
+			}
+			if (!lineEndsAfter(tokens[lastIndex].index, tokens[lastIndex + 1])) {
+				continue;
+			}
+			imports.push({
+				kind: 'from',
+				spec: spec.text,
+				name: name.text,
+				alias,
+				at: positionOf(name.index),
+				start: positionOf(tokens[i].index),
+				end: positionOf(tokens[lastIndex].index + tokens[lastIndex].text.length)
+			});
 		}
 	}
 	return imports;
@@ -888,6 +1218,130 @@ function isBuiltinModule(spec) {
 	return text.indexOf('.') === -1 && BUILTIN_MODULES.indexOf(text) !== -1;
 }
 
+// وحدة مدمجة في الـC: مفيش ملف، فالتعريف هو سطر الاستيراد على طول
+function isNativeModule(spec) {
+	return NATIVE_MODULES.indexOf(String(spec || '')) !== -1;
+}
+
+// امتدادات ملفات المكتبات المدمجة، بالترتيب اللي بنجرب بيه
+const BUILTIN_SUFFIXES = ['.aliflib', '.alif', '.الف', ''];
+
+// كاش مجلد المكتبات المدمجة: بيتحسب مرة لكل قيمة alif.interpreterPath
+let builtinLibraryCache = { interpreter: null, dir: null, files: new Map() };
+
+function clearBuiltinLibraryCache() {
+	builtinLibraryCache = { interpreter: null, dir: null, files: new Map() };
+}
+
+function nodeModule(name) {
+	try {
+		return require(name);
+	} catch (error) {
+		return null;
+	}
+}
+
+// مسار المفسّر الفعلي: المسار المظبوط زي ما هو، والاسم المجرد بيتدوّر عليه في PATH
+function interpreterExecutablePath(setting) {
+	const nodePath = nodeModule('path');
+	const nodeFs = nodeModule('fs');
+	if (!nodePath || !nodeFs) {
+		return null;
+	}
+	if (nodePath.isAbsolute(setting) || /[\\/]/.test(setting)) {
+		return setting;
+	}
+	const parts = String(process.env.PATH || '').split(nodePath.delimiter).filter(Boolean);
+	const extensions =
+		process.platform === 'win32'
+			? String(process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)
+			: [''];
+	// الاسم زي ما هو الأول (عشان alif.exe مثلاً)، وبعد كده بامتدادات PATHEXT
+	const candidates = [setting];
+	for (const extension of extensions) {
+		const name = setting + extension;
+		if (!candidates.includes(name)) {
+			candidates.push(name);
+		}
+	}
+	for (const part of parts) {
+		for (const name of candidates) {
+			const candidate = nodePath.join(part, name);
+			try {
+				if (nodeFs.existsSync(candidate) && nodeFs.statSync(candidate).isFile()) {
+					return candidate;
+				}
+			} catch (error) {
+				// مسار مش مقروء: نكمل اللي بعده
+			}
+		}
+	}
+	return null;
+}
+
+// مجلد المكتبات المدمجة جنب المفسّر (dirname/alif + /library)، أو null لو مش موجود
+function builtinLibraryDir() {
+	const setting = String(vscode.workspace.getConfiguration('alif').get('interpreterPath', 'alif') || 'alif');
+	if (builtinLibraryCache.interpreter === setting) {
+		return builtinLibraryCache.dir;
+	}
+	builtinLibraryCache = { interpreter: setting, dir: null, files: new Map() };
+	const nodePath = nodeModule('path');
+	const nodeFs = nodeModule('fs');
+	const executable = interpreterExecutablePath(setting);
+	if (!nodePath || !nodeFs || !executable) {
+		return null;
+	}
+	try {
+		const candidate = nodePath.join(nodePath.dirname(executable), 'library');
+		if (nodeFs.existsSync(candidate) && nodeFs.statSync(candidate).isDirectory()) {
+			builtinLibraryCache.dir = candidate;
+		}
+	} catch (error) {
+		builtinLibraryCache.dir = null;
+	}
+	return builtinLibraryCache.dir;
+}
+
+// ملف المكتبة المدمجة: بنجرب الامتدادات بالترتيب، والنتيجة بتتخزن حتى لو مكانش موجود
+async function builtinLibraryUri(name) {
+	if (isWeb()) {
+		return null;
+	}
+	const dir = builtinLibraryDir();
+	if (!dir) {
+		return null;
+	}
+	if (builtinLibraryCache.files.has(name)) {
+		return builtinLibraryCache.files.get(name);
+	}
+	const nodePath = nodeModule('path');
+	let found = null;
+	for (const suffix of BUILTIN_SUFFIXES) {
+		const file = nodePath ? nodePath.join(dir, name + suffix) : dir + '/' + name + suffix;
+		const candidate = vscode.Uri.file(file);
+		if (await fileExists(candidate)) {
+			found = candidate;
+			break;
+		}
+	}
+	builtinLibraryCache.files.set(name, found);
+	return found;
+}
+
+// تعريف الاسم جوه ملف مكتبة مدمجة، أو أول الملف لو الاسم مش معرّف هناك
+async function builtinDefinition(uri, name) {
+	const text = await safeRead(uri);
+	if (text !== null && name) {
+		for (const occurrence of occurrencesInText(text)) {
+			if (occurrence.word === name && isDefinitionSite(occurrence)) {
+				return locationFor(uri, occurrence);
+			}
+		}
+	}
+	return new vscode.Location(uri, new vscode.Range(0, 0, 0, 0));
+}
+
 async function resolveModuleFile(fromUri, spec) {
 	if (!spec || isBuiltinModule(spec)) {
 		return null;
@@ -939,6 +1393,18 @@ async function importedTarget(document, word) {
 		if (importedLocalName(entry) !== word) {
 			continue;
 		}
+		// مكتبة مدمجة: بنحاول نلاقي ملفها جنب المفسّر، وإلا التعريف هو سطر الاستيراد نفسه
+		if (isBuiltinModule(entry.spec)) {
+			const library = isNativeModule(entry.spec) ? null : await builtinLibraryUri(entry.spec);
+			if (library) {
+				return {
+					builtinFile: library,
+					name: entry.kind === 'from' && entry.name !== '*' ? entry.name : '',
+					moduleOnly: entry.kind !== 'from' || entry.name === '*'
+				};
+			}
+			return { builtin: true, spec: entry.spec, at: entry.at || { line: 0, character: 0 } };
+		}
 		const uri =
 			entry.kind === 'from'
 				? await resolveCached(document.uri, entry.spec, entry.name)
@@ -952,8 +1418,25 @@ async function importedTarget(document, word) {
 	return null;
 }
 
+function importLocation(document, spec, at) {
+	const start = at || { line: 0, character: 0 };
+	return new vscode.Location(
+		document.uri,
+		new vscode.Range(start.line, start.character, start.line, start.character + String(spec).length)
+	);
+}
+
 function projectDefinition(document, word, imported) {
 	if (imported) {
+		if (imported.builtinFile) {
+			if (imported.moduleOnly) {
+				return new vscode.Location(imported.builtinFile, new vscode.Range(0, 0, 0, 0));
+			}
+			return builtinDefinition(imported.builtinFile, imported.name);
+		}
+		if (imported.builtin) {
+			return importLocation(document, imported.spec, imported.at);
+		}
 		const entry = projectIndex.symbols.get(imported.name);
 		const target = imported.uri.toString();
 		if (entry) {
@@ -1005,6 +1488,7 @@ function registerProjectIndex(context) {
 		projectIndex.files.clear();
 		projectIndex.symbols.clear();
 		projectIndex.fileNames.clear();
+		projectIndex.imports.clear();
 		projectIndex.chars = 0;
 		moduleCache.clear();
 		importsCache.clear();
@@ -1082,6 +1566,783 @@ function registerDefinitionProvider() {
 	});
 }
 
+// موقع سطر الاستيراد لو الكلمة جاية من مكتبة مدمجة
+function builtinImportLocation(document, word) {
+	for (const entry of importsFor(document)) {
+		if (importedLocalName(entry) !== word || !isBuiltinModule(entry.spec)) {
+			continue;
+		}
+		return importLocation(document, entry.spec, entry.at);
+	}
+	return null;
+}
+
+// ---------- مخطط الملف ----------
+
+// آخر سطر في البلوك اللي بيبدأ من السطر ده، حسب التزحزح
+function blockEndLine(lines, startLine) {
+	const baseIndent = indentOf(lines[startLine]);
+	let end = startLine;
+	for (let i = startLine + 1; i < lines.length; i++) {
+		const line = lines[i];
+		if (!line.trim() || line.trim().startsWith('#')) {
+			continue;
+		}
+		if (indentOf(line) <= baseIndent) {
+			// `نهاية` بنفس تزحزح الفاتحة جزء من البلوك، فمدى الرمز لازم يغطيها
+			const keyword = line.trim().split(/[\s(]/)[0];
+			if (indentOf(line) === baseIndent && keyword === 'نهاية') {
+				end = i;
+			}
+			break;
+		}
+		end = i;
+	}
+	return end;
+}
+
+// الرموز الدلالية: تمييز اسم الدالة والصنف والمتغيّر في التلوين
+const SEMANTIC_TOKEN_TYPES = ['function', 'class', 'variable'];
+
+function semanticTokensOf(document) {
+	const lines = document.getText().split(/\r?\n/);
+	const raw = [];
+	for (let i = 0; i < lines.length; i++) {
+		const masked = maskCode(lines[i]);
+		if (!masked.trim()) {
+			continue;
+		}
+		const block = /^\s*(دالة|صنف)\s+([^\s(:]+)/.exec(masked);
+		if (block) {
+			const start = masked.indexOf(block[2], block.index + block[1].length);
+			raw.push({ line: i, start, length: block[2].length, type: block[1] === 'دالة' ? 0 : 1 });
+			continue;
+		}
+		const assign = /^\s*([\u0600-\u06FFa-zA-Z_][\u0600-\u06FFa-zA-Z0-9_]*)\s*=(?!=)/.exec(masked);
+		if (assign) {
+			const start = masked.indexOf(assign[1]);
+			raw.push({ line: i, start, length: assign[1].length, type: 2 });
+		}
+	}
+	raw.sort((first, second) => first.line - second.line || first.start - second.start);
+	const data = [];
+	let previousLine = 0;
+	let previousStart = 0;
+	for (const token of raw) {
+		const deltaLine = token.line - previousLine;
+		const deltaStart = deltaLine === 0 ? token.start - previousStart : token.start;
+		data.push(deltaLine, deltaStart, token.length, token.type, 0);
+		previousLine = token.line;
+		previousStart = token.start;
+	}
+	return new vscode.SemanticTokens(new Uint32Array(data));
+}
+
+function registerSemanticTokensProvider() {
+	const legend = new vscode.SemanticTokensLegend(SEMANTIC_TOKEN_TYPES, []);
+	return vscode.languages.registerDocumentSemanticTokensProvider('alif', {
+		provideDocumentSemanticTokens: (document) => semanticTokensOf(document)
+	}, legend);
+}
+
+// طي البلوكات: الدالة والصنف والشرط والحلقة، وتعليقات متتالية
+function foldingRangesOf(document) {
+	const lines = document.getText().split(/\r?\n/);
+	const ranges = [];
+	const commentKind = vscode.FoldingRangeKind && vscode.FoldingRangeKind.Comment;
+	const opener = /^(دالة|صنف|اذا|بينما|لاجل|حاول|خلل)[\s(]/;
+	for (let i = 0; i < lines.length; i++) {
+		const trimmed = leadingTrim(lines[i]);
+		if (!trimmed) {
+			continue;
+		}
+		// التعليقات بتتقري من السطر نفسه، لأن maskCode بيشيل محتواها
+		if (trimmed.startsWith('#')) {
+			let last = i;
+			while (last + 1 < lines.length && leadingTrim(lines[last + 1]).startsWith('#')) {
+				last++;
+			}
+			if (last > i) {
+				ranges.push({ start: i, end: last, kind: commentKind });
+			}
+			i = last;
+			continue;
+		}
+		// البلوك لازم يفتح بنقطتين في آخر السطر، والسطر اللي بعده متزحزح
+		const masked = leadingTrim(maskCode(lines[i])).replace(/[ \t]+$/, '');
+		if (!opener.test(masked) || !masked.endsWith(':')) {
+			continue;
+		}
+		let end = blockEndLine(lines, i);
+		// فروع السلسلة (اواذا/والا/خلل) بنفس التزحزح جزء من نفس الطي
+		const baseIndent = indentOf(lines[i]);
+		for (let next = end + 1; next < lines.length; next++) {
+			const branch = leadingTrim(maskCode(lines[next])).replace(/[ \t]+$/, '');
+			if (!branch) {
+				break;
+			}
+			if (indentOf(lines[next]) !== baseIndent || !/^(اواذا|والا|خلل)([\s:]|$)/.test(branch)) {
+				break;
+			}
+			const branchEnd = blockEndLine(lines, next);
+			if (branchEnd <= end) {
+				break;
+			}
+			end = branchEnd;
+			next = end;
+		}
+		if (end > i) {
+			ranges.push({ start: i, end });
+		}
+	}
+	return ranges;
+}
+
+function registerFoldingRangeProvider() {
+	return vscode.languages.registerFoldingRangeProvider('alif', {
+		provideFoldingRanges: (document) => foldingRangesOf(document)
+	});
+}
+
+// رموز الملف: الدوال والأصناف والمتغيرات، متداخلة حسب التزحزح
+function documentSymbols(document) {
+	const lines = document.getText().split(/\r?\n/);
+	const found = [];
+	for (let i = 0; i < lines.length; i++) {
+		const masked = maskCode(lines[i]);
+		if (!masked.trim()) {
+			continue;
+		}
+		const indent = indentOf(lines[i]);
+		const block = /^\s*(دالة|صنف)\s+([^\s(:]+)/.exec(masked);
+		if (block) {
+			const name = block[2];
+			const start = masked.indexOf(name, block.index + block[1].length);
+			found.push({
+				name,
+				kind: block[1] === 'دالة' ? vscode.SymbolKind.Function : vscode.SymbolKind.Class,
+				line: i,
+				start,
+				end: start + name.length,
+				indent
+			});
+			continue;
+		}
+		const assign = /^\s*([\u0600-\u06FFa-zA-Z_][\u0600-\u06FFa-zA-Z0-9_]*)\s*=(?!=)/.exec(masked);
+		if (assign) {
+			const start = masked.indexOf(assign[1]);
+			found.push({
+				name: assign[1],
+				kind: vscode.SymbolKind.Variable,
+				line: i,
+				start,
+				end: start + assign[1].length,
+				indent
+			});
+		}
+	}
+
+	const symbols = [];
+	const stack = [];
+	const seenVariables = new Set();
+	for (const item of found) {
+		// إعادة إسناد نفس الاسم في نفس النطاق مش تعريف جديد، فمش بتعمل رمز تاني
+		if (item.kind === vscode.SymbolKind.Variable) {
+			const key = item.indent + ':' + item.name;
+			if (seenVariables.has(key)) {
+				continue;
+			}
+			seenVariables.add(key);
+		}
+		const lastLine = item.kind === vscode.SymbolKind.Variable ? item.line : blockEndLine(lines, item.line);
+		const symbol = new vscode.DocumentSymbol(
+			item.name,
+			'',
+			item.kind,
+			new vscode.Range(item.line, 0, lastLine, lines[lastLine].length),
+			new vscode.Range(item.line, item.start, item.line, item.end)
+		);
+		while (stack.length && stack[stack.length - 1].indent >= item.indent) {
+			stack.pop();
+		}
+		if (stack.length) {
+			stack[stack.length - 1].symbol.children.push(symbol);
+		} else {
+			symbols.push(symbol);
+		}
+		// المتغيرات مش حاويات، فمش بتستقبل اللي بعدها كأولاد
+		if (item.kind !== vscode.SymbolKind.Variable) {
+			stack.push({ indent: item.indent, symbol });
+		}
+	}
+	return symbols;
+}
+
+// ---------- تظليل الظهورات ----------
+
+// ---------- إجراءات الكود ----------
+
+// المسار النقطي من جذر المشروع لملف، من غير امتداد
+function importSpecFor(fromUri, targetUri) {
+	const root = workspaceRootUri(fromUri);
+	if (!root) {
+		return null;
+	}
+	const rootPath = String(root.path || '').replace(/\/+$/, '');
+	const targetPath = String(targetUri.path || '');
+	if (!targetPath.startsWith(rootPath + '/')) {
+		return null;
+	}
+	let relative = targetPath.slice(rootPath.length + 1);
+	for (const suffix of PROJECT_SUFFIXES) {
+		if (relative.endsWith(suffix)) {
+			relative = relative.slice(0, -suffix.length);
+			break;
+		}
+	}
+	return relative.split('/').join('.');
+}
+
+// إجراء سريع: استيراد اسم معرّف في ملف تاني
+function missingImportAction(document, word) {
+	const entry = projectIndex.symbols.get(word);
+	if (!entry || !entry.definitions.length) {
+		return null;
+	}
+	const self = document.uri.toString();
+	const target = entry.definitions.find((location) => location.uri.toString() !== self);
+	if (!target) {
+		return null;
+	}
+	// الاسم مستورد في الملف أصلًا؟ يبقى مفيش استيراد تاني
+	if (importsFor(document).some((imported) => importedLocalName(imported) === word)) {
+		return null;
+	}
+	const spec = importSpecFor(document.uri, target.uri);
+	if (!spec) {
+		return null;
+	}
+	const moduleName = spec.split('.').pop();
+	const statement = moduleName === word ? `استورد ${spec}` : `من ${spec} استورد ${word}`;
+	const action = new vscode.CodeAction(`استورد ${word}`, vscode.CodeActionKind.QuickFix);
+	action.edit = new vscode.WorkspaceEdit();
+	action.edit.insert(document.uri, new vscode.Position(0, 0), statement + '\n');
+	return action;
+}
+
+// إجراءات سريعة: شيل الاستيرادات اللي الاسم بتاعها مش مستخدم في الملف
+function unusedImportActions(document) {
+	const occurrences = codeOccurrences(document);
+	const lines = document.getText().split(/\r?\n/);
+	const actions = [];
+	for (const entry of importsFor(document)) {
+		const local = importedLocalName(entry);
+		const line = entry.at ? entry.at.line : -1;
+		if (!local || line < 0) {
+			continue;
+		}
+		const used = occurrences.some((occurrence) => occurrence.word === local && occurrence.line !== line);
+		if (used) {
+			continue;
+		}
+		const action = new vscode.CodeAction(
+			`شيل الاستيراد غير المستخدم: ${local}`,
+			vscode.CodeActionKind.QuickFix
+		);
+		const first = entry.start ? entry.start.line : line;
+		const last = entry.end ? entry.end.line : line;
+		action.edit = new vscode.WorkspaceEdit();
+		if (last >= lines.length - 1) {
+			action.edit.delete(document.uri, new vscode.Range(first, 0, last, lines[last].length));
+		} else {
+			action.edit.delete(document.uri, new vscode.Range(first, 0, last + 1, 0));
+		}
+		actions.push(action);
+	}
+	return actions;
+}
+
+// إجراء: رتّب الاستيرادات اللي في أول الملف، من مدى الاستيراد نفسه مش من سطر واحد
+function organizeImportsAction(document) {
+	const lines = document.getText().split(/\r?\n/);
+	const imports = parseImports(document.getText()).filter((entry) => entry.start && entry.end);
+	if (imports.length < 2) {
+		return null;
+	}
+	// كل حاجة قبل أول استيراد لازم تكون فاضية، وكل استيراد لازم يبدأ سطر لوحده
+	const first = imports[0].start.line;
+	for (let i = 0; i < first; i++) {
+		if (maskCode(lines[i]).trim()) {
+			return null;
+		}
+	}
+	const blocks = [];
+	for (const entry of imports) {
+		const previous = blocks[blocks.length - 1];
+		if (previous && entry.start.line <= previous.last) {
+			return null;
+		}
+		blocks.push({
+			first: entry.start.line,
+			last: entry.end.line,
+			text: lines.slice(entry.start.line, entry.end.line + 1).join('\n')
+		});
+	}
+	// التعليقات بين الاستيرادات حدود، فمفيش ترتيب بيعديها
+	const groups = [];
+	for (const block of blocks) {
+		const group = groups[groups.length - 1];
+		if (group && block.first === group[group.length - 1].last + 1) {
+			group.push(block);
+		} else {
+			groups.push([block]);
+		}
+	}
+	let changed = false;
+	const ordered = [];
+	for (const group of groups) {
+		const sorted = group.slice().sort((a, b) => a.text.localeCompare(b.text, 'ar'));
+		if (sorted.some((block, index) => block.text !== group[index].text)) {
+			changed = true;
+		}
+		ordered.push(...sorted);
+	}
+	if (!changed) {
+		return null;
+	}
+	const action = new vscode.CodeAction('رتّب الاستيرادات', vscode.CodeActionKind.SourceOrganizeImports);
+	action.edit = new vscode.WorkspaceEdit();
+	// كل مجموعة استيرادات متتالية بتتبدل لوحدها، فاللي بينها من تعليق أو سطر فاضي بيفضل زي ما هو
+	let cursor = 0;
+	for (const group of groups) {
+		const sorted = group.slice().sort((a, b) => a.text.localeCompare(b.text, 'ar'));
+		const replacement = sorted.map((block) => block.text).join('\n');
+		const original = group.map((block) => block.text).join('\n');
+		cursor += group.length;
+		if (replacement === original) {
+			continue;
+		}
+		const groupLast = group[group.length - 1].last;
+		action.edit.replace(
+			document.uri,
+			new vscode.Range(group[0].first, 0, groupLast, lines[groupLast].length),
+			replacement
+		);
+	}
+	return action;
+}
+
+function registerCodeActionsProvider() {
+	return vscode.languages.registerCodeActionsProvider(
+		'alif',
+		{
+			async provideCodeActions(document, range) {
+				try {
+					await ensureProjectIndex();
+					refreshDocument(document);
+					const actions = [];
+					const wordRange = document.getWordRangeAtPosition(range.start, WORD_AT_POSITION);
+					if (wordRange && isCodeRange(document, wordRange)) {
+						const word = document.getText(wordRange);
+						const entry = projectIndex.symbols.get(word);
+						const self = document.uri.toString();
+						const definedHere =
+							entry && entry.definitions.some((location) => location.uri.toString() === self);
+						if (word && !definedHere) {
+							const action = missingImportAction(document, word);
+							if (action) {
+								actions.push(action);
+							}
+						}
+					}
+					actions.push(...unusedImportActions(document));
+					const organize = organizeImportsAction(document);
+					if (organize) {
+						actions.push(organize);
+					}
+					return actions;
+				} catch (error) {
+					return [];
+				}
+			}
+		},
+		{ providedCodeActionKinds: [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.SourceOrganizeImports] }
+	);
+}
+
+// ---------- إعادة التسمية ----------
+
+const NAME_PATTERN = /^[\u0600-\u06FFa-zA-Z_][\u0600-\u06FFa-zA-Z0-9_]*$/;
+
+// الاسم صالح لو مش كلمة من كلمات اللغة ومش اسم مكتبة مدمجة
+function isReservedName(name) {
+	const text = String(name || '');
+	if (!text || /^[.\s]/.test(text) || /[+*/\\^=<>!]/.test(text)) {
+		return false;
+	}
+	return Object.prototype.hasOwnProperty.call(DOCS, text) || isBuiltinModule(text);
+}
+
+function registerRenameProvider() {
+	return vscode.languages.registerRenameProvider('alif', {
+		prepareRename(document, position) {
+			const wordRange = document.getWordRangeAtPosition(position, WORD_AT_POSITION);
+			if (!wordRange) {
+				return null;
+			}
+			const word = document.getText(wordRange);
+			// كلمة محجوزة أو كلمة جوه نص أو تعليق: مفيش تسمية من الأصل
+			if (!word || isBuiltinModule(word) || isReservedName(word) || !isCodeRange(document, wordRange)) {
+				return null;
+			}
+			return { range: wordRange, placeholder: word };
+		},
+		async provideRenameEdits(document, position, newName) {
+			const wordRange = document.getWordRangeAtPosition(position, WORD_AT_POSITION);
+			if (!wordRange) {
+				return null;
+			}
+			const word = document.getText(wordRange);
+			const target = String(newName || '').trim();
+			if (!NAME_PATTERN.test(target) || isReservedName(target)) {
+				return null;
+			}
+			if (isBuiltinModule(word) || isReservedName(word) || !isCodeRange(document, wordRange)) {
+				return null;
+			}
+			try {
+				await ensureProjectIndex();
+				refreshDocument(document);
+				const entry = projectIndex.symbols.get(word);
+				if (!entry || !entry.definitions.length) {
+					return null;
+				}
+				const self = document.uri.toString();
+				const home = entry.definitions.find((location) => location.uri.toString() === self);
+				const definingPath = (home || entry.definitions[0]).uri.toString();
+				// الاسم اللي بيتغير هو بتاع تعريف الملف ده، والملفات اللي بتستورده بس.
+				// ملف تاني فيه نفس الاسم بتعريفه الخاص مالوش علاقة.
+				const related = new Set([definingPath]);
+				for (const [path, imported] of projectIndex.imports) {
+					if (imported.has(word)) {
+						related.add(path);
+					}
+				}
+				const locations = projectReferences(word).filter((location) =>
+					related.has(location.uri.toString())
+				);
+				if (!locations.length) {
+					return null;
+				}
+				const edit = new vscode.WorkspaceEdit();
+				for (const location of locations) {
+					edit.replace(location.uri, location.range, target);
+				}
+				return edit;
+			} catch (error) {
+				return null;
+			}
+		}
+	});
+}
+
+
+// ---------- تسلسل النداء ----------
+
+const CALL_HIERARCHY_LIMIT = 100;
+
+// أقرب تعريف دالة فوق السطر (أو السطر نفسه) وبنفس النطاق أو أوسع
+function enclosingFunctionOf(lines, line) {
+	const target = Math.min(Math.max(line, 0), lines.length - 1);
+	const baseIndent = indentOf(lines[target] || '');
+	for (let i = target; i >= 0; i--) {
+		const match = /^(\s*)دالة\s+([\u0600-\u06FFa-zA-Z0-9_]+)/.exec(lines[i]);
+		if (!match) {
+			continue;
+		}
+		if (i === target || indentOf(lines[i]) <= baseIndent) {
+			return { name: match[2], line: i, indent: indentOf(lines[i]) };
+		}
+	}
+	return null;
+}
+
+function callHierarchyItem(name, uri, line, start, end) {
+	const range = new vscode.Range(line, start, line, end);
+	const selection = new vscode.Range(line, start, line, end);
+	if (typeof vscode.CallHierarchyItem === 'function') {
+		return new vscode.CallHierarchyItem(vscode.SymbolKind.Function, name, '', uri, range, selection);
+	}
+	return { name, kind: vscode.SymbolKind.Function, detail: '', uri, range, selectionRange: selection };
+}
+
+// نص الملف محفوظ عشان ما يتقراش مرتين في نفس الطلب، وبيتفضّى أول ما ملف يتغير
+const hierarchyTextCache = new Map();
+
+function clearHierarchyTextCache() {
+	hierarchyTextCache.clear();
+}
+
+async function textOfUri(uri) {
+	const key = uri.toString();
+	if (hierarchyTextCache.has(key)) {
+		return hierarchyTextCache.get(key);
+	}
+	const text = await safeRead(uri);
+	hierarchyTextCache.set(key, text);
+	return text;
+}
+
+function isCallSite(maskedLine, endCharacter) {
+	return leadingTrim(maskedLine.slice(endCharacter)).startsWith('(');
+}
+
+function registerCallHierarchyProvider(context) {
+	if (context) {
+		context.subscriptions.push(
+			vscode.workspace.onDidChangeTextDocument(() => clearHierarchyTextCache()),
+			vscode.workspace.onDidSaveTextDocument(() => clearHierarchyTextCache()),
+			vscode.workspace.onDidCloseTextDocument(() => clearHierarchyTextCache())
+		);
+	}
+	return vscode.languages.registerCallHierarchyProvider('alif', {
+		async prepareCallHierarchy(document, position) {
+			try {
+				const wordRange = document.getWordRangeAtPosition(position, WORD_AT_POSITION);
+				if (!wordRange) {
+					return null;
+				}
+				const word = document.getText(wordRange);
+				await ensureProjectIndex();
+				refreshDocument(document);
+				const entry = projectIndex.symbols.get(word);
+				if (!entry || !entry.definitions.length) {
+					return null;
+				}
+				const self = document.uri.toString();
+				const definition =
+					entry.definitions.find((location) => location.uri.toString() === self) || entry.definitions[0];
+				return [
+					callHierarchyItem(
+						word,
+						definition.uri,
+						definition.range.start.line,
+						definition.range.start.character,
+						definition.range.end.character
+					)
+				];
+			} catch (error) {
+				return null;
+			}
+		},
+
+		async provideCallHierarchyIncomingCalls(item) {
+			try {
+				await ensureProjectIndex();
+				const entry = projectIndex.symbols.get(item.name);
+				if (!entry) {
+					return [];
+				}
+				const groups = new Map();
+				const selfPath = item.uri.toString();
+				const defLine = item.range ? item.range.start.line : -1;
+				for (const location of entry.references) {
+					const locationPath = location.uri.toString();
+					// النداء بيتحسب للتعريف المختار بس: نفس الملف، أو ملف بيستورد الاسم من هنا
+					if (locationPath !== selfPath) {
+						const imported = projectIndex.imports.get(locationPath);
+						if (!imported || !imported.has(item.name)) {
+							continue;
+						}
+					}
+					const text = await textOfUri(location.uri);
+					if (text === null) {
+						continue;
+					}
+					const lines = text.split(/\r?\n/);
+					const lineText = lines[location.range.start.line];
+					if (lineText === undefined) {
+						continue;
+					}
+					const maskedLine = maskCode(lineText);
+					// سطر التعريف مش نداء، حتى لو الاسم بعده قوس
+					if (leadingTrim(maskedLine).startsWith('دالة ' + item.name)) {
+						continue;
+					}
+					if (!isCallSite(maskedLine, location.range.end.character)) {
+						continue;
+					}
+					let host = enclosingFunctionOf(lines, location.range.start.line);
+					// النداء لازم يكون جوه جسم الدالة، مش بعد نهايتها
+					if (host && blockEndLine(lines, host.line) < location.range.start.line) {
+						host = null;
+					}
+					// سطر التعريف نفسه مش نداء للتعريف
+					if (locationPath === selfPath && defLine === location.range.start.line) {
+						continue;
+					}
+					const key = location.uri.toString() + ':' + (host ? host.line : -1);
+					if (!groups.has(key)) {
+						groups.set(key, {
+							item: callHierarchyItem(
+								host ? host.name : item.name,
+								location.uri,
+								host ? host.line : location.range.start.line,
+								host ? indentOf(lines[host.line]) : location.range.start.character,
+								host
+									? indentOf(lines[host.line]) + host.name.length
+									: location.range.end.character
+							),
+							fromRanges: []
+						});
+					}
+					groups.get(key).fromRanges.push(location.range);
+					if (groups.size >= CALL_HIERARCHY_LIMIT) {
+						break;
+					}
+				}
+				return [...groups.values()];
+			} catch (error) {
+				return [];
+			}
+		},
+		async provideCallHierarchyOutgoingCalls(item) {
+			try {
+				await ensureProjectIndex();
+				const text = await textOfUri(item.uri);
+				if (text === null) {
+					return [];
+				}
+				const lines = text.split(/\r?\n/);
+				const first = item.range.start.line;
+				const last = Math.min(blockEndLine(lines, first), lines.length - 1);
+				const found = new Map();
+				for (let i = first; i <= last; i++) {
+					const masked = maskCode(lines[i]);
+					const pattern = /([\u0600-\u06FFa-zA-Z0-9_]+)\s*\(/g;
+					let match;
+					while ((match = pattern.exec(masked)) !== null) {
+						const name = match[1];
+						const entry = projectIndex.symbols.get(name);
+						if (!entry || !entry.definitions.length || name === item.name) {
+							continue;
+						}
+						const definition = entry.definitions[0];
+						if (!found.has(name)) {
+							found.set(name, {
+								item: callHierarchyItem(
+									name,
+									definition.uri,
+									definition.range.start.line,
+									definition.range.start.character,
+									definition.range.end.character
+								),
+								fromRanges: []
+							});
+						}
+						found.get(name).fromRanges.push(new vscode.Range(i, match.index, i, match.index + name.length));
+						if (found.size >= CALL_HIERARCHY_LIMIT) {
+							break;
+						}
+					}
+				}
+				return [...found.values()];
+			} catch (error) {
+				return [];
+			}
+		}
+	});
+}
+
+// ---------- رموز مساحة العمل ----------
+
+const WORKSPACE_SYMBOL_LIMIT = 200;
+
+function registerWorkspaceSymbolProvider() {
+	return vscode.languages.registerWorkspaceSymbolProvider({
+		async provideWorkspaceSymbols(query) {
+			try {
+				await ensureProjectIndex();
+				// الملفات المفتوحة اللي فيها تعديلات لسه ما اتحفظتش لازم تتحدّث في الفهرس
+				for (const open of vscode.workspace.textDocuments || []) {
+					if (open.languageId === 'alif' && isAlifUri(open.uri)) {
+						refreshDocument(open);
+					}
+				}
+				const text = String(query || '').trim();
+				const results = [];
+				for (const [name, entry] of projectIndex.symbols) {
+					if (!entry.definitions.length) {
+						continue;
+					}
+					if (text && name.indexOf(text) === -1) {
+						continue;
+					}
+					results.push(
+						new vscode.SymbolInformation(
+							name,
+							entry.kind || vscode.SymbolKind.Variable,
+							'',
+							entry.definitions[0]
+						)
+					);
+					if (results.length >= WORKSPACE_SYMBOL_LIMIT) {
+						break;
+					}
+				}
+				return results;
+			} catch (error) {
+				return [];
+			}
+		}
+	});
+}
+
+function registerDocumentHighlightProvider() {
+	return vscode.languages.registerDocumentHighlightProvider('alif', {
+		provideDocumentHighlights(document, position) {
+			const wordRange = document.getWordRangeAtPosition(position, WORD_AT_POSITION);
+			if (!wordRange) {
+				return [];
+			}
+			const word = document.getText(wordRange);
+			// الكلمة اللي تحت المؤشر لازم تكون كود، مش جوه نص ولا تعليق
+			if (!word || !isCodeRange(document, wordRange)) {
+				return [];
+			}
+			try {
+				const highlights = [];
+				for (const occurrence of codeOccurrences(document)) {
+					if (occurrence.word !== word) {
+						continue;
+					}
+					highlights.push(
+						new vscode.DocumentHighlight(
+							new vscode.Range(occurrence.line, occurrence.start, occurrence.line, occurrence.end),
+							vscode.DocumentHighlightKind.Text
+						)
+					);
+				}
+				return highlights;
+			} catch (error) {
+				return [];
+			}
+		}
+	});
+}
+
+function registerDocumentSymbolProvider() {
+	return vscode.languages.registerDocumentSymbolProvider('alif', {
+		provideDocumentSymbols(document) {
+			try {
+				return documentSymbols(document);
+			} catch (error) {
+				return [];
+			}
+		}
+	});
+}
+
 function registerReferenceProvider() {
 	return vscode.languages.registerReferenceProvider('alif', {
 		async provideReferences(document, position) {
@@ -1093,7 +2354,20 @@ function registerReferenceProvider() {
 			try {
 				await ensureProjectIndex();
 				refreshDocument(document);
-				return projectReferences(word);
+				const locations = projectReferences(word);
+				const builtin = builtinImportLocation(document, word);
+				if (builtin) {
+					const known = locations.some(
+						(location) =>
+							location.uri.toString() === builtin.uri.toString() &&
+							location.range.start.line === builtin.range.start.line &&
+							location.range.start.character === builtin.range.start.character
+					);
+					if (!known) {
+						locations.push(builtin);
+					}
+				}
+				return locations;
 			} catch (error) {
 				// الفهرس مش متاح: مفيش مراجع
 				return [];
@@ -1119,12 +2393,191 @@ function startsWithKeyword(line, keywords) {
 }
 
 function indentOf(line) {
-	return line.length - line.trimStart().length;
+	// trimStart اتضافت في Chrome 66، وأقل نسخة معلنة 58، فبنستخدم تعبير نمطي بدالها
+	return line.length - line.replace(/^[ \t]+/, '').length;
+}
+
+const IDENTIFIER_PATTERN = /[\u0600-\u06FFa-zA-Z0-9_]+/g;
+
+function identifiersOf(line) {
+	return line.match(IDENTIFIER_PATTERN) || [];
+}
+
+// يقسّم قايمة معاملات على الفاصلة العادية أو العربية، والأقواس اللي جوه بتتحسب مع بعضها
+function splitParameters(text) {
+	const parts = [];
+	let depth = 0;
+	let current = '';
+	for (const ch of text) {
+		if (ch === '(' || ch === '[' || ch === '{') {
+			depth++;
+		} else if (ch === ')' || ch === ']' || ch === '}') {
+			depth--;
+		}
+		if (depth === 0 && (ch === ',' || ch === '،')) {
+			parts.push(current);
+			current = '';
+			continue;
+		}
+		current += ch;
+	}
+	parts.push(current);
+	return parts.map((part) => part.trim()).filter(Boolean);
+}
+
+// اللي جوه الأقواس بداية من openIndex، أو null لو القوس مش مقفول على نفس السطر
+function argumentsInside(line, openIndex) {
+	let depth = 0;
+	for (let i = openIndex; i < line.length; i++) {
+		if (line[i] === '(') {
+			depth++;
+		} else if (line[i] === ')') {
+			depth--;
+			if (depth === 0) {
+				return line.slice(openIndex + 1, i);
+			}
+		}
+	}
+	return null;
+}
+
+// كل تشخيص بياخد كود ثابت ولينك لصفحة الشرح في وثائق ألف
+function makeDiagnostic(range, message, severity, code) {
+	const diagnostic = new vscode.Diagnostic(range, message, severity);
+	// VS Code بيعرض اللينك لما الكود يبقى {value,target}، وcodeDescription مش مدعومة
+	diagnostic.code = { value: code, target: vscode.Uri.parse(DOCS_LINK) };
+	return diagnostic;
+}
+
+function diagnosticAt(line, start, end, message, code) {
+	return makeDiagnostic(new vscode.Range(line, start, line, end), message, vscode.DiagnosticSeverity.Warning, code);
+}
+
+// تزحزح فيه مسافات وتابات مع بعض: بيخبّط البلوكات لأن العرض بيتغير من محرر لمحرر
+function mixedIndentDiagnostics(lines) {
+	const diagnostics = [];
+	for (let i = 0; i < lines.length; i++) {
+		if (lines[i].trim() === '') {
+			continue;
+		}
+		const lead = lines[i].slice(0, indentOf(lines[i]));
+		if (lead.includes(' ') && lead.includes('\t')) {
+			diagnostics.push(diagnosticAt(i, 0, lead.length, 'التزحزح فيه مسافات وتابات مع بعض، وده بيلخبط بلوكات الكود', 'mixed-indentation'));
+		}
+	}
+	return diagnostics;
+}
+
+// استيراد الاسم المحلي بتاعه مش ظاهر في أي سطر تاني في الملف
+function unusedImportDiagnostics(text, lines, code) {
+	const imports = parseImports(text);
+	if (!imports.length) {
+		return [];
+	}
+	const localOf = new Map();
+	for (const entry of imports) {
+		const name = importedLocalName(entry);
+		if (name) {
+			localOf.set(name, entry);
+		}
+	}
+	const used = new Set();
+	for (let i = 0; i < code.length; i++) {
+		for (const token of identifiersOf(code[i])) {
+			const entry = localOf.get(token);
+			if (entry && entry.at.line !== i) {
+				used.add(token);
+			}
+		}
+	}
+	const diagnostics = [];
+	for (const [name, entry] of localOf) {
+		if (used.has(name)) {
+			continue;
+		}
+		const line = entry.at.line;
+		diagnostics.push(diagnosticAt(line, 0, (lines[line] || '').length, `الاستيراد "${name}" مش مستخدم في الملف`, 'unused-import'));
+	}
+	return diagnostics;
+}
+
+// نفس الاسم متعرّف مرتين في نفس النطاق (نفس التزحزح)
+function duplicateDefinitionDiagnostics(lines, code) {
+	const diagnostics = [];
+	const seen = new Map();
+	for (let i = 0; i < code.length; i++) {
+		const match = /^(?:دالة|صنف)\s+([\u0600-\u06FFa-zA-Z0-9_]+)/.exec(leadingTrim(code[i]));
+		if (!match) {
+			continue;
+		}
+		const key = `${indentOf(lines[i])}:${match[1]}`;
+		const first = seen.get(key);
+		if (first === undefined) {
+			seen.set(key, i);
+			continue;
+		}
+		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${match[1]}" متعرّف قبل كده في نفس النطاق (سطر ${first + 1})`, 'duplicate-definition'));
+	}
+	return diagnostics;
+}
+
+// نداء بعدد معاملات بره المدى اللي التعريف بيسمح بيه (المعامل اللي له قيمة افتراضية اختياري)
+function argumentCountDiagnostics(lines, code) {
+	const functions = new Map();
+	for (let i = 0; i < code.length; i++) {
+		const match = /^دالة\s+([\u0600-\u06FFa-zA-Z0-9_]+)\s*\(/.exec(leadingTrim(code[i]));
+		if (!match) {
+			continue;
+		}
+		const openIndex = code[i].indexOf('(', indentOf(lines[i]) + match[0].length - 1);
+		const inside = openIndex === -1 ? null : argumentsInside(code[i], openIndex);
+		if (inside === null) {
+			continue;
+		}
+		const params = splitParameters(inside);
+		const optional = params.filter((param) => param.includes('=')).length;
+		functions.set(match[1], { min: params.length - optional, max: params.length, line: i });
+	}
+	const diagnostics = [];
+	if (!functions.size) {
+		return diagnostics;
+	}
+	for (let i = 0; i < code.length; i++) {
+		if (!code[i].includes('(') || /^(?:دالة|صنف)\s/.test(leadingTrim(lines[i]))) {
+			continue;
+		}
+		const callPattern = /([\u0600-\u06FFa-zA-Z0-9_]+)\s*\(/g;
+		let found;
+		while ((found = callPattern.exec(code[i])) !== null) {
+			const definition = functions.get(found[1]);
+			if (!definition || definition.line === i) {
+				continue;
+			}
+			const inside = argumentsInside(code[i], found.index + found[0].length - 1);
+			if (inside === null) {
+				continue;
+			}
+			const count = splitParameters(inside).length;
+			if (count >= definition.min && count <= definition.max) {
+				continue;
+			}
+			const expected = definition.min === definition.max ? `${definition.min}` : `${definition.min}–${definition.max}`;
+			diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${found[1]}" بتاخد ${expected} معامل، والنداء هنا بـ${count}`, 'arity'));
+		}
+	}
+	return diagnostics;
+}
+
+// trimStart محتاجة Chrome 66، وأقل نسخة معلنة 58، فبنستخدم تعبير نمطي بدالها
+function leadingTrim(text) {
+	return String(text).replace(/^[ \t]+/, '');
 }
 
 function computeDiagnostics(document) {
 	const diagnostics = [];
-	const lines = document.getText().split(/\r?\n/);
+	const text = document.getText();
+	const lines = text.split(/\r?\n/);
+	const code = lines.map((line) => maskCode(line));
 
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
@@ -1149,14 +2602,20 @@ function computeDiagnostics(document) {
 		}
 		if (indentOf(nextLine) <= indentOf(line)) {
 			diagnostics.push(
-				new vscode.Diagnostic(
+				makeDiagnostic(
 					new vscode.Range(next, 0, next, nextLine.length),
 					`السطر اللي بعد "${trimmed.split(/[\s(]/)[0]}" لازم يكون متزحزح جوه البلوك`,
-					vscode.DiagnosticSeverity.Warning
+					vscode.DiagnosticSeverity.Warning,
+					'block-indent'
 				)
 			);
 		}
 	}
+
+	diagnostics.push(...mixedIndentDiagnostics(lines));
+	diagnostics.push(...unusedImportDiagnostics(text, lines, code));
+	diagnostics.push(...duplicateDefinitionDiagnostics(lines, code));
+	diagnostics.push(...argumentCountDiagnostics(lines, code));
 	return diagnostics;
 }
 
@@ -1171,9 +2630,14 @@ function registerDiagnostics(context) {
 		}
 		if (document.lineCount > 20000) {
 			collection.delete(document.uri);
+			problemCounts.delete(document.uri.toString());
+			renderProblems();
 			return;
 		}
-		collection.set(document.uri, computeDiagnostics(document));
+		const found = computeDiagnostics(document);
+		collection.set(document.uri, found);
+		problemCounts.set(document.uri.toString(), countsOf(found));
+		renderProblems();
 	};
 	// مستنية 250 مللي بعد آخر تعديل، عشان الكتابة السريعة ما تعملش حساب لكل حرف
 	const schedule = (document) => {
@@ -1200,11 +2664,186 @@ function registerDiagnostics(context) {
 		}),
 		vscode.workspace.onDidChangeTextDocument((event) => schedule(event.document)),
 		vscode.workspace.onDidOpenTextDocument((document) => run(document)),
-		vscode.workspace.onDidCloseTextDocument((document) => collection.delete(document.uri))
+		vscode.workspace.onDidCloseTextDocument((document) => {
+			collection.delete(document.uri);
+			problemCounts.delete(document.uri.toString());
+			renderProblems();
+		})
 	);
 
 	if (vscode.window.activeTextEditor) {
 		run(vscode.window.activeTextEditor.document);
+	}
+}
+
+// ---------- تلميحات أسماء المعاملات ----------
+
+const INLAY_SETTING = 'inlayHints.parameterNames';
+
+function inlayHintsEnabled() {
+	const config = vscode.workspace.getConfiguration('alif');
+	const value = config && typeof config.get === 'function' ? config.get(INLAY_SETTING, true) : true;
+	return value !== false;
+}
+
+// أسماء معاملات الدوال المعرّفة في الملف، من سطر التعريف نفسه
+function functionParametersOf(code) {
+	const functions = new Map();
+	for (let i = 0; i < code.length; i++) {
+		const match = /^دالة\s+([\u0600-\u06FFa-zA-Z0-9_]+)\s*\(/.exec(leadingTrim(code[i]));
+		if (!match) {
+			continue;
+		}
+		const openIndex = code[i].indexOf('(', indentOf(code[i]) + match[0].length - 1);
+		const inside = openIndex === -1 ? null : argumentsInside(code[i], openIndex);
+		if (inside === null) {
+			continue;
+		}
+		const names = [];
+		for (const param of splitParameters(inside)) {
+			const name = identifiersOf(param)[0];
+			// معامل متغيّر العدد مش بنقدر نوزّعه على القيم، فبنسيب الدالة كلها
+			if (!name || param.startsWith('...')) {
+				names.length = 0;
+				break;
+			}
+			names.push(name);
+		}
+		if (names.length) {
+			functions.set(match[1], names);
+		}
+	}
+	return functions;
+}
+
+// حدود كل قيمة جوه النداء على نفس السطر، أو null لو النداء مش مقفول في السطر
+function argumentSpans(line, openIndex) {
+	const spans = [];
+	let depth = 0;
+	let start = openIndex + 1;
+	for (let i = openIndex + 1; i < line.length; i++) {
+		const ch = line[i];
+		if (ch === '(' || ch === '[' || ch === '{') {
+			depth++;
+			continue;
+		}
+		if (ch === ')' || ch === ']' || ch === '}') {
+			if (depth === 0) {
+				pushArgumentSpan(spans, line, start, i);
+				return spans;
+			}
+			depth--;
+			continue;
+		}
+		if (depth === 0 && (ch === ',' || ch === '،')) {
+			pushArgumentSpan(spans, line, start, i);
+			start = i + 1;
+		}
+	}
+	return null;
+}
+
+function pushArgumentSpan(spans, line, start, end) {
+	while (start < end && /\s/.test(line[start])) {
+		start++;
+	}
+	while (end > start && /\s/.test(line[end - 1])) {
+		end--;
+	}
+	if (end > start) {
+		spans.push({ start, end });
+	}
+}
+
+function makeInlayHint(line, character, label) {
+	const position = new vscode.Position(line, character);
+	const hint =
+		typeof vscode.InlayHint === 'function'
+			? new vscode.InlayHint(position, `${label}:`)
+			: { position, label: `${label}:` };
+	hint.paddingRight = true;
+	if (vscode.InlayHintKind && typeof vscode.InlayHintKind.Parameter === 'number') {
+		hint.kind = vscode.InlayHintKind.Parameter;
+	}
+	return hint;
+}
+
+function parameterNameHints(document, range) {
+	const lines = document.getText().split(/\r?\n/);
+	const code = lines.map((line) => maskCode(line));
+	const functions = functionParametersOf(code);
+	const hints = [];
+	if (!functions.size) {
+		return hints;
+	}
+	const first = range && range.start ? Math.max(0, range.start.line) : 0;
+	const last = range && range.end ? Math.min(code.length - 1, range.end.line) : code.length - 1;
+	for (let i = first; i <= last; i++) {
+		if (!code[i].includes('(') || /^(?:دالة|صنف)\s/.test(leadingTrim(lines[i]))) {
+			continue;
+		}
+		const callPattern = /([\u0600-\u06FFa-zA-Z0-9_]+)\s*\(/g;
+		let found;
+		while ((found = callPattern.exec(code[i])) !== null) {
+			const params = functions.get(found[1]);
+			if (!params) {
+				continue;
+			}
+			const spans = argumentSpans(code[i], found.index + found[0].length - 1);
+			if (!spans) {
+				continue;
+			}
+			// لو النداء مكتوب بأسماء المعاملات، الترتيب مش هو ترتيب التعريف فمنسيب النداء كله
+			const named = spans.some((span) => /^[\u0600-\u06FFa-zA-Z0-9_]+\s*=(?!=)/.test(lines[i].slice(span.start, span.end)));
+			if (named) {
+				continue;
+			}
+			for (let index = 0; index < spans.length && index < params.length; index++) {
+				hints.push(makeInlayHint(i, spans[index].start, params[index]));
+			}
+		}
+	}
+	return hints;
+}
+
+function registerInlayHints(context) {
+	const provider = {
+		provideInlayHints(document, range) {
+			if (document.languageId !== 'alif' || !inlayHintsEnabled() || document.lineCount > 20000) {
+				return [];
+			}
+			return parameterNameHints(document, range);
+		},
+	};
+	const selector = 'alif';
+	let registration = null;
+	// الإعداد بيقفل الميزة فعلًا: بنشيل التسجيل بدل ما نسيب التلميحات تترسم
+	const sync = () => {
+		const wanted = inlayHintsEnabled();
+		if (wanted && !registration) {
+			registration = vscode.languages.registerInlayHintsProvider(selector, provider);
+		} else if (!wanted && registration) {
+			registration.dispose();
+			registration = null;
+		}
+	};
+	sync();
+	context.subscriptions.push(
+		new vscode.Disposable(() => {
+			if (registration) {
+				registration.dispose();
+				registration = null;
+			}
+		})
+	);
+	if (typeof vscode.workspace.onDidChangeConfiguration === 'function') {
+		context.subscriptions.push(
+			vscode.workspace.onDidChangeConfiguration((event) => {
+				if (!event || typeof event.affectsConfiguration !== 'function' || event.affectsConfiguration('alif.inlayHints')) {
+					sync();
+				}
+			})
+		);
 	}
 }
 
@@ -1478,10 +3117,9 @@ function stripEcho(text) {
 	if (!text) {
 		return text;
 	}
-	return text
-		.split(/(?<=\n)/)
-		.filter((line) => !ECHO_LINE.test(line.replace(/\r?\n$/, '')))
-		.join('');
+	// تقسيم بعد كل سطر جديد من غير lookbehind، لأنها محتاجة محرّك أحدث من أقل نسخة معلنة
+	const lines = text.match(/[^\n]*\n|[^\n]+/g) || [];
+	return lines.filter((line) => !ECHO_LINE.test(line.replace(/\r?\n$/, ''))).join('');
 }
 
 function handleFrame(raw, editor, output, source) {
@@ -1585,6 +3223,26 @@ const SAMPLE = `# مثال بلغة الف
 اطبع("const total = 1 + 2;")
 `;
 
+// قالب ملف ألف جديد: هيكل جاهز فيه مثال استيراد ودالة رئيسية
+const NEW_FILE_TEMPLATE = [
+	'# ملف ألف جديد',
+	'',
+	'استورد الرياضيات',
+	'',
+	'دالة main():',
+	'\tاطبع("السلام عليكم")',
+	'\tاطبع(الرياضيات.جذر(16))',
+	'',
+	'main()',
+].join('\n');
+
+function registerNewFileCommand() {
+	return vscode.commands.registerCommand('alif.newFile', async () => {
+		const document = await vscode.workspace.openTextDocument({ language: 'alif', content: NEW_FILE_TEMPLATE });
+		await vscode.window.showTextDocument(document, { preview: false });
+	});
+}
+
 function registerSampleCommand() {
 	return vscode.commands.registerCommand('alif.openSample', async () => {
 		const document = await vscode.workspace.openTextDocument({ language: 'alif', content: SAMPLE });
@@ -1600,6 +3258,7 @@ function registerSampleCommand() {
 const VERSION_PROBE_TIMEOUT_MS = 4000;
 const alifVersion = { known: false, version: null, command: null, source: null };
 let statusItem = null;
+let problemsItem = null;
 
 function localVersionInfo() {
 	let spawnSync = null;
@@ -1679,6 +3338,49 @@ function statusTooltip() {
 	return '';
 }
 
+// عدّاد المشاكل: عدد الأخطاء والتحذيرات في الملف المفتوح
+const problemCounts = new Map();
+
+function countsOf(diagnostics) {
+	let errors = 0;
+	let warnings = 0;
+	const severity = vscode.DiagnosticSeverity || { Error: 0, Warning: 1 };
+	for (const diagnostic of diagnostics) {
+		if (diagnostic.severity === severity.Error) {
+			errors++;
+		} else if (diagnostic.severity === severity.Warning) {
+			warnings++;
+		}
+	}
+	return { errors, warnings };
+}
+
+function renderProblems() {
+	if (!problemsItem) {
+		return;
+	}
+	const editor = vscode.window.activeTextEditor;
+	if (!editor || editor.document.languageId !== 'alif') {
+		problemsItem.hide();
+		return;
+	}
+	const counts = problemCounts.get(editor.document.uri.toString());
+	if (!counts || (!counts.errors && !counts.warnings)) {
+		problemsItem.hide();
+		return;
+	}
+	const parts = [];
+	if (counts.errors) {
+		parts.push('$(error) ' + counts.errors);
+	}
+	if (counts.warnings) {
+		parts.push('$(warning) ' + counts.warnings);
+	}
+	problemsItem.text = parts.join(' ');
+	problemsItem.tooltip = 'أخطاء وتحذيرات في الملف المفتوح: ' + counts.errors + ' خطأ، ' + counts.warnings + ' تحذير';
+	problemsItem.show();
+}
+
 function renderStatusBar() {
 	if (!statusItem) {
 		return;
@@ -1697,12 +3399,19 @@ function renderStatusBar() {
 function registerStatusBar(context) {
 	statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
 	context.subscriptions.push(statusItem);
+	problemsItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
+	context.subscriptions.push(problemsItem);
 	refreshAlifVersion();
 	renderStatusBar();
+	renderProblems();
 	context.subscriptions.push(
-		vscode.window.onDidChangeActiveTextEditor(() => renderStatusBar()),
+		vscode.window.onDidChangeActiveTextEditor(() => {
+			renderStatusBar();
+			renderProblems();
+		}),
 		vscode.workspace.onDidChangeConfiguration((event) => {
 			if (event.affectsConfiguration('alif.interpreterPath')) {
+				clearBuiltinLibraryCache();
 				refreshAlifVersion();
 				renderStatusBar();
 			}
@@ -1715,6 +3424,35 @@ function registerStatusBar(context) {
 function activate(context) {
 	context.subscriptions.push(registerHoverProvider(context));
 	// كل تسجيل بيتأكد إن الـAPI موجودة، عشان النسخ القديمة تفضل شغالة بباقي الميزات
+	if (typeof vscode.languages.registerCodeActionsProvider === 'function') {
+		context.subscriptions.push(registerCodeActionsProvider());
+	}
+	if (typeof vscode.languages.registerRenameProvider === 'function') {
+		context.subscriptions.push(registerRenameProvider());
+	}
+	if (typeof vscode.languages.registerWorkspaceSymbolProvider === 'function') {
+		context.subscriptions.push(registerWorkspaceSymbolProvider());
+	}
+	if (typeof vscode.languages.registerCallHierarchyProvider === 'function') {
+		context.subscriptions.push(registerCallHierarchyProvider(context));
+	}
+	if (typeof vscode.languages.registerDocumentHighlightProvider === 'function') {
+		context.subscriptions.push(registerDocumentHighlightProvider());
+	}
+	// الرموز الدلالية اتضافت في 1.44: بتتسجل بس لو موجودة
+	if (
+		typeof vscode.languages.registerDocumentSemanticTokensProvider === 'function' &&
+		typeof vscode.SemanticTokens === 'function' &&
+		typeof vscode.SemanticTokensLegend === 'function'
+	) {
+		context.subscriptions.push(registerSemanticTokensProvider());
+	}
+	if (typeof vscode.languages.registerFoldingRangeProvider === 'function') {
+		context.subscriptions.push(registerFoldingRangeProvider());
+	}
+	if (typeof vscode.languages.registerDocumentSymbolProvider === 'function') {
+		context.subscriptions.push(registerDocumentSymbolProvider());
+	}
 	if (typeof vscode.languages.registerDefinitionProvider === 'function') {
 		context.subscriptions.push(registerDefinitionProvider());
 	}
@@ -1724,6 +3462,9 @@ function activate(context) {
 	registerProjectIndex(context);
 	context.subscriptions.push(registerSignatureHelp());
 	context.subscriptions.push(registerFormatter());
+	if (typeof vscode.languages.registerOnTypeFormattingEditProvider === 'function') {
+		context.subscriptions.push(registerOnTypeFormatter());
+	}
 	context.subscriptions.push(registerFormatCommand());
 	context.subscriptions.push(registerWordCompletion());
 	registerAutoImport(context);
@@ -1731,9 +3472,14 @@ function activate(context) {
 	if (typeof vscode.languages.createDiagnosticCollection === 'function' && typeof vscode.Diagnostic === 'function') {
 		registerDiagnostics(context);
 	}
+	// التلميحات اتضافت في 1.72: بتتسجل بس لو موجودة
+	if (typeof vscode.languages.registerInlayHintsProvider === 'function' && typeof vscode.Position === 'function') {
+		registerInlayHints(context);
+	}
 	context.subscriptions.push(registerRunCommand());
 	context.subscriptions.push(registerStopCommand());
 	context.subscriptions.push(registerSampleCommand());
+	context.subscriptions.push(registerNewFileCommand());
 	registerStatusBar(context);
 }
 

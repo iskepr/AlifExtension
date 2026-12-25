@@ -6,8 +6,11 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
+import * as nodeFs from 'node:fs';
+import * as nodePath from 'node:path';
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 import { createVscode } from './vscode-stub.mjs';
@@ -202,7 +205,13 @@ test('الإضافة بتسجّل الـproviders واللغة اللي الما
 		assert.ok(kinds.includes(kind), 'مفيش provider من نوع ' + kind);
 	}
 
+	// رموز مساحة العمل بتتسجل من غير لغة، لأنها بتدور في كل المشروع
+	const workspaceWide = ['workspaceSymbol'];
 	for (const provider of log.providers) {
+		if (workspaceWide.includes(provider.kind)) {
+			assert.equal(provider.selector, undefined, 'الـprovider ' + provider.kind + ' المفروض من غير لغة');
+			continue;
+		}
 		assert.equal(provider.selector, languageId, 'الـprovider ' + provider.kind + ' مش مربوط بلغة ' + languageId);
 	}
 
@@ -367,6 +376,73 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	log.handlers.onDidOpen(fakeDocument);
 	const lastSet = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
 	assert.equal(lastSet.items.length, 1, 'فاتحة بلوك بنقطتين مش متعرّفة عليها التشخيصات');
+
+	// التشخيصات الأوسع: استيراد مش مستخدم، تعريف مكرر، تزحزح مختلط، ونداء بعدد معاملات غلط
+	const problemLines = [
+		'استورد وقت',
+		'',
+		'دالة أهلا (اسم)',
+		'\tاطبع(اسم)',
+		'',
+		'دالة أهلا (اسم)',
+		'\tاطبع(اسم)',
+		'',
+		'دالة تانيه (س، ص)',
+		'\tاطبع(س)',
+		'',
+		' \tاطبع("س")',
+		'تانيه(س)',
+	];
+	const problems = {
+		languageId: 'alif',
+		lineCount: problemLines.length,
+		uri: { scheme: 'file', fsPath: '/tmp/problems.alif', toString: () => 'file:///tmp/problems.alif' },
+		getText: () => problemLines.join('\n'),
+	};
+	log.handlers.onDidOpen(problems);
+	const problemSet = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+	const problemMessages = problemSet.items.map((item) => item.message);
+	assert.equal(problemMessages.length, 4, 'عدد التشخيصات الأوسع مش متوقع: ' + problemMessages.join(' | '));
+	assert.ok(
+		problemMessages.some((message) => message.includes('"وقت"') && message.includes('مش مستخدم')),
+		'الاستيراد غير المستخدم مش متبلّغ عنه'
+	);
+	assert.ok(
+		problemMessages.some((message) => message.includes('"أهلا"') && message.includes('سطر 3')),
+		'التعريف المكرر مش متبلّغ عنه'
+	);
+	assert.ok(
+		problemMessages.some((message) => message.includes('مسافات وتابات')),
+		'التزحزح المختلط مش متبلّغ عنه'
+	);
+	assert.ok(
+		problemMessages.some((message) => message.includes('"تانيه"') && message.includes('بـ1')),
+		'عدد المعاملات الغلط مش متبلّغ عنه'
+	);
+
+	// المعامل اللي له قيمة افتراضية اختياري، والاستيراد المستخدم مبيتبلّغش عنه
+	const healthyLines = [
+		'استورد وقت',
+		'',
+		'دالة رسم (س، عرض = 10)',
+		'\tاطبع(س، عرض)',
+		'',
+		'رسم(س)',
+		'وقت.انتظر(1)',
+	];
+	const healthy = {
+		languageId: 'alif',
+		lineCount: healthyLines.length,
+		uri: { scheme: 'file', fsPath: '/tmp/healthy.alif', toString: () => 'file:///tmp/healthy.alif' },
+		getText: () => healthyLines.join('\n'),
+	};
+	log.handlers.onDidOpen(healthy);
+	const healthySet = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+	assert.equal(
+		healthySet.items.length,
+		0,
+		'تشخيصات غلط على كود سليم: ' + healthySet.items.map((item) => item.message).join(' | ')
+	);
 
 	// اقتباس المسار حسب الشل: pwsh بيضاعف العلامة المفردة، cmd بيضاعف المزدوجة، وPOSIX بيلفّ ويكسّر
 	const tricky = {
@@ -605,9 +681,19 @@ test('التعريف والمراجع بيمشوا على المشروع وال�
 	assert.ok(parentDefinition, 'المسار النسبي ..: مفيش تعريف');
 	assert.equal(parentDefinition.uri.fsPath, '/ws/وحدة_أ.alif', 'المسار النسبي ..: الملف غلط');
 
-	// مكتبة مدمجة: مش ملف، حتى لو فيه ملف بنفس الاسم في المشروع
+	// مكتبة مدمجة: مش ملف، والتعريف هو سطر الاستيراد نفسه مش الملف اللي بنفس الاسم
 	const builtin = fakeDocument(api, files['/ws/أ/مدمج.alif'], '/ws/أ/مدمج.alif');
-	assert.equal(await at(builtin, 1, 2), undefined, 'المكتبة المدمجة اتحلّت كملف');
+	const builtinDefinition = await at(builtin, 1, 2);
+	assert.ok(builtinDefinition, 'المكتبة المدمجة مش معرّفة');
+	assert.equal(builtinDefinition.uri.fsPath, '/ws/أ/مدمج.alif', 'المكتبة المدمجة اتحلّت كملف');
+	assert.equal(builtinDefinition.range.start.line, 0, 'تعريف المكتبة المدمجة مش على سطر الاستيراد');
+	const builtinReferences = await references.provideReferences(builtin, { line: 1, character: 2 });
+	assert.ok(
+		builtinReferences.some(
+			(location) => location.uri.fsPath === '/ws/أ/مدمج.alif' && location.range.start.line === 0
+		),
+		'مراجع المكتبة المدمجة مش فيها سطر الاستيراد'
+	);
 
 	// اسم مش متعرّف: فاضي مش خطأ
 	const local = fakeDocument(api, files['/ws/أ/محلي.alif'], '/ws/أ/محلي.alif');
@@ -733,6 +819,13 @@ test('الإضافة بتشتغل على نسخة VS Code قديمة من غير
 		vscodeApi.workspace.rootPath = '/ws';
 		// وقبل التشخيصات (1.22)
 		vscodeApi.languages.createDiagnosticCollection = undefined;
+		// وقبل الطي النقطي والرموز الدلالية والتلميحات: الواجهات دي مش موجودة خالص
+		vscodeApi.languages.registerFoldingRangeProvider = undefined;
+		vscodeApi.FoldingRangeKind = undefined;
+		vscodeApi.languages.registerDocumentSemanticTokensProvider = undefined;
+		vscodeApi.SemanticTokens = undefined;
+		vscodeApi.SemanticTokensLegend = undefined;
+		vscodeApi.languages.registerInlayHintsProvider = undefined;
 		// البديل القديم للقراءة: openTextDocument
 		vscodeApi.workspace.openTextDocument = async (uri) => {
 			if (!(uri.fsPath in state.files)) {
@@ -744,6 +837,10 @@ test('الإضافة بتشتغل على نسخة VS Code قديمة من غير
 
 	// التشخيصات اتخطت بهدوء من غير ما تكسر التفعيل
 	assert.equal(log.diagnostics.length, 0, 'التشخيصات اتسجلت على نسخة مفيهاش الواجهة');
+	const oldKinds = log.providers.map((provider) => provider.kind);
+	for (const skipped of ['foldingRange', 'semanticTokens', 'inlayHint']) {
+		assert.ok(!oldKinds.includes(skipped), 'الـprovider ' + skipped + ' اتسجل على نسخة مفيهاش واجهته');
+	}
 
 	// التفعيل مسابش أي حاجة: الأوامر والـproviders الأساسية موجودة
 	assert.ok(log.commands.some((command) => command.id === 'alif.runCode'), 'أمر التشغيل مش مسجّل على النسخة القديمة');
@@ -797,4 +894,1114 @@ test('deactivate بينضف من غير ما يرمي', () => {
 	const { extension, context } = activate();
 	assert.doesNotThrow(() => extension.deactivate());
 	assert.ok(context.subscriptions.length > 0, 'الإضافة مسجلتش أي حاجة في subscriptions');
+});
+
+test('الاستيراد اللي اتقسم على سطرين بيتقرا زي اللي في سطر واحد', async () => {
+	const files = {
+		'/ws/أ/حزمة.alif': 'دالة ترحيب():\n    اطبع("مرحبا")\n',
+		'/ws/ب/مقسم.alif': 'استورد\nأ.حزمة\nحزمة()\n',
+		'/ws/ب/مقسم_من.alif': 'من\nأ.حزمة\nاستورد\nترحيب\nترحيب()\n',
+		'/ws/ب/مدمج_مقسم.alif': 'استورد\nالوقت\nالوقت()\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const definition = providerOf(log, 'definition');
+	const references = providerOf(log, 'references');
+	const at = (document, line, character) => definition.provideDefinition(document, { line, character });
+
+	// استورد + اسم الحزمة في سطر تاني
+	const split = fakeDocument(api, files['/ws/ب/مقسم.alif'], '/ws/ب/مقسم.alif');
+	const splitDefinition = await at(split, 2, 1);
+	assert.ok(splitDefinition, 'الاستيراد المقسم على سطرين مش متحل');
+	assert.equal(splitDefinition.uri.fsPath, '/ws/أ/حزمة.alif', 'الاستيراد المقسم راح لملف غلط');
+
+	// من ... استورد ... كل واحد في سطر
+	const splitFrom = fakeDocument(api, files['/ws/ب/مقسم_من.alif'], '/ws/ب/مقسم_من.alif');
+	const splitFromDefinition = await at(splitFrom, 4, 1);
+	assert.ok(splitFromDefinition, 'الاستيراد المقسم بصيغة من ... استورد مش متحل');
+	assert.equal(splitFromDefinition.uri.fsPath, '/ws/أ/حزمة.alif', 'من ... استورد المقسم راح لملف غلط');
+	assert.equal(splitFromDefinition.range.start.line, 0, 'من ... استورد المقسم مش على سطر الدالة');
+
+	// مكتبة مدمجة على سطرين: Ctrl+click بيروح لسطر الاستيراد
+	const splitBuiltin = fakeDocument(api, files['/ws/ب/مدمج_مقسم.alif'], '/ws/ب/مدمج_مقسم.alif');
+	const splitBuiltinDefinition = await at(splitBuiltin, 2, 2);
+	assert.ok(splitBuiltinDefinition, 'المكتبة المدمجة على سطرين مش معرّفة');
+	assert.equal(splitBuiltinDefinition.uri.fsPath, '/ws/ب/مدمج_مقسم.alif', 'تعريف المكتبة المدمجة راح لملف تاني');
+	assert.equal(splitBuiltinDefinition.range.start.line, 1, 'تعريف المكتبة المدمجة مش على سطر اسم الحزمة');
+	assert.equal(splitBuiltinDefinition.range.start.character, 0, 'بداية تعريف المكتبة المدمجة غلط');
+
+	const splitBuiltinReferences = await references.provideReferences(splitBuiltin, { line: 2, character: 2 });
+	assert.ok(
+		splitBuiltinReferences.some(
+			(location) => location.uri.fsPath === '/ws/ب/مدمج_مقسم.alif' && location.range.start.line === 1
+		),
+		'مراجع المكتبة المدمجة مش فيها سطر الاستيراد'
+	);
+});
+
+test('المكتبة المدمجة بتتحل من مجلد library جنب المفسّر', async () => {
+	const base = mkdtempSync(join(tmpdir(), 'alif-lib-'));
+	mkdirSync(join(base, 'library'));
+	const executable = join(base, 'alif');
+	const libraryFile = join(base, 'library', 'العشوائي.aliflib');
+	const files = {
+		'/ws/أ/مدمج.alif': 'استورد العشوائي\nالعشوائي()\n',
+		'/ws/أ/من_مدمج.alif': 'من العشوائي استورد رقم\nرقم()\n',
+		[libraryFile]: 'دالة رقم():\n    ارجع 4\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const nodeModules = { child_process: fakeChild, path: nodePath, fs: nodeFs };
+	const { log, api } = activate(nodeModules, (vscodeApi) => {
+		const state = fakeWorkspace(vscodeApi, files);
+		// الفهرس بيقرا ملفات المشروع بس، فمجلد المكتبة بره /ws
+		vscodeApi.workspace.findFiles = async () =>
+			Object.keys(state.files).filter((path) => path.startsWith('/ws'));
+		return state;
+	});
+	log.configuration = { interpreterPath: executable };
+	log.handlers.configChanged({ affectsConfiguration: (key) => key === 'alif.interpreterPath' });
+	api.env.uiKind = api.UIKind.Desktop;
+
+	const definition = providerOf(log, 'definition');
+	const at = (document, line, character) => definition.provideDefinition(document, { line, character });
+
+	// استورد مكتبة كاملة: التعريف جوه ملف المكتبة
+	const whole = fakeDocument(api, files['/ws/أ/مدمج.alif'], '/ws/أ/مدمج.alif');
+	const wholeDefinition = await at(whole, 1, 2);
+	assert.ok(wholeDefinition, 'المكتبة المدمجة مش متحلّة من مجلد library');
+	assert.equal(wholeDefinition.uri.fsPath, libraryFile, 'تعريف المكتبة المدمجة مش في ملف المكتبة');
+
+	// من ... استورد اسم: التعريف على اسم الدالة جوه ملف المكتبة
+	const from = fakeDocument(api, files['/ws/أ/من_مدمج.alif'], '/ws/أ/من_مدمج.alif');
+	const fromDefinition = await at(from, 1, 1);
+	assert.ok(fromDefinition, 'اسم من مكتبة مدمجة مش معرّف جوه ملف المكتبة');
+	assert.equal(fromDefinition.uri.fsPath, libraryFile, 'الاسم المستورد مش في ملف المكتبة');
+	assert.equal(fromDefinition.range.start.line, 0, 'تعريف الاسم المستورد مش على سطر الدالة');
+});
+
+test('لو مجلد library مش موجود، المكتبة المدمجة بترجع لسطر الاستيراد', async () => {
+	const base = mkdtempSync(join(tmpdir(), 'alif-nolib-'));
+	const executable = join(base, 'alif');
+	const files = { '/ws/أ/مدمج.alif': 'استورد الوقت\nالوقت()\n' };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const nodeModules = { child_process: fakeChild, path: nodePath, fs: nodeFs };
+	const { log, api } = activate(nodeModules, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	log.configuration = { interpreterPath: executable };
+	log.handlers.configChanged({ affectsConfiguration: (key) => key === 'alif.interpreterPath' });
+	api.env.uiKind = api.UIKind.Desktop;
+
+	const definition = providerOf(log, 'definition');
+	const document = fakeDocument(api, files['/ws/أ/مدمج.alif'], '/ws/أ/مدمج.alif');
+	const location = await definition.provideDefinition(document, { line: 1, character: 2 });
+	assert.ok(location, 'المكتبة المدمجة مش معرّفة خالص');
+	assert.equal(location.uri.fsPath, '/ws/أ/مدمج.alif', 'التعريف راح لملف غلط');
+	assert.equal(location.range.start.line, 0, 'البديل مش سطر الاستيراد');
+});
+
+test('في المتصفح المكتبة المدمجة بتعرّف على سطر الاستيراد حتى لو فيه مجلد library', async () => {
+	const base = mkdtempSync(join(tmpdir(), 'alif-weblib-'));
+	mkdirSync(join(base, 'library'));
+	const executable = join(base, 'alif');
+	const files = {
+		'/ws/أ/مدمج.alif': 'استورد العشوائي\nالعشوائي()\n',
+		[join(base, 'library', 'العشوائي.aliflib')]: 'دالة رقم():\n    ارجع 4\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const nodeModules = { child_process: fakeChild, path: nodePath, fs: nodeFs };
+	const { log, api } = activate(nodeModules, (vscodeApi) => {
+		const state = fakeWorkspace(vscodeApi, files);
+		vscodeApi.workspace.findFiles = async () =>
+			Object.keys(state.files).filter((path) => path.startsWith('/ws'));
+		return state;
+	});
+	log.configuration = { interpreterPath: executable };
+	log.handlers.configChanged({ affectsConfiguration: (key) => key === 'alif.interpreterPath' });
+	api.env.uiKind = api.UIKind.Web;
+
+	const definition = providerOf(log, 'definition');
+	const document = fakeDocument(api, files['/ws/أ/مدمج.alif'], '/ws/أ/مدمج.alif');
+	const location = await definition.provideDefinition(document, { line: 1, character: 2 });
+	assert.ok(location, 'المكتبة المدمجة مش معرّفة في المتصفح');
+	assert.equal(location.uri.fsPath, '/ws/أ/مدمج.alif', 'المتصفح قرا ملف من القرص');
+	assert.equal(location.range.start.line, 0, 'البديل في المتصفح مش سطر الاستيراد');
+});
+
+test('الوحدة المدمجة في الـC بترجع لسطر الاستيراد من غير أي محاولة قرص', async () => {
+	const base = mkdtempSync(join(tmpdir(), 'alif-native-'));
+	mkdirSync(join(base, 'library'));
+	const executable = join(base, 'alif');
+	const files = {
+		'/ws/أ/وقت.alif': 'استورد الوقت\nالوقت()\n',
+		// حتى لو فيه ملف بنفس الاسم، الوحدة المدمجة في الـC ما بتقراش القرص
+		[join(base, 'library', 'الوقت.aliflib')]: 'دالة غفوة(ث):\n    ارجع ث\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const nodeModules = { child_process: fakeChild, path: nodePath, fs: nodeFs };
+	let libraryState = null;
+	const { log, api } = activate(nodeModules, (vscodeApi) => {
+		const state = fakeWorkspace(vscodeApi, files);
+		vscodeApi.workspace.findFiles = async () =>
+			Object.keys(state.files).filter((path) => path.startsWith('/ws'));
+		const realStat = vscodeApi.workspace.fs.stat;
+		const realRead = vscodeApi.workspace.fs.readFile;
+		state.libraryStats = 0;
+		state.libraryReads = 0;
+		vscodeApi.workspace.fs.stat = async (uri) => {
+			if (String(uri.fsPath).includes('library')) state.libraryStats += 1;
+			return realStat(uri);
+		};
+		vscodeApi.workspace.fs.readFile = async (uri) => {
+			if (String(uri.fsPath).includes('library')) state.libraryReads += 1;
+			return realRead(uri);
+		};
+		libraryState = state;
+		return state;
+	});
+	log.configuration = { interpreterPath: executable };
+	log.handlers.configChanged({ affectsConfiguration: (key) => key === 'alif.interpreterPath' });
+	api.env.uiKind = api.UIKind.Desktop;
+
+	const definition = providerOf(log, 'definition');
+	const document = fakeDocument(api, files['/ws/أ/وقت.alif'], '/ws/أ/وقت.alif');
+	const location = await definition.provideDefinition(document, { line: 1, character: 2 });
+	assert.ok(location, 'الوحدة المدمجة مش معرّفة');
+	assert.equal(location.uri.fsPath, '/ws/أ/وقت.alif', 'الوحدة المدمجة راحت لملف');
+	assert.equal(location.range.start.line, 0, 'البديل مش سطر الاستيراد');
+	assert.equal(libraryState.libraryStats, 0, 'الوحدة المدمجة عملت stat على مجلد library');
+	assert.equal(libraryState.libraryReads, 0, 'الوحدة المدمجة قرأت ملف من مجلد library');
+});
+
+test('ملف CRLF: موضع التعريف بيتحسب صح', async () => {
+	const files = {
+		'/ws/أ/سطرين.alif': 'س = 1\r\n\r\nاستورد العشوائي\r\nالعشوائي()\r\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	api.env.uiKind = api.UIKind.Desktop;
+
+	const definition = providerOf(log, 'definition');
+	const document = fakeDocument(api, files['/ws/أ/سطرين.alif'], '/ws/أ/سطرين.alif');
+	const location = await definition.provideDefinition(document, { line: 3, character: 2 });
+	assert.ok(location, 'المكتبة المدمجة مش معرّفة في ملف CRLF');
+	assert.equal(location.uri.fsPath, '/ws/أ/سطرين.alif', 'التعريف راح لملف غلط');
+	assert.equal(location.range.start.line, 2, 'سطر الاستيراد في ملف CRLF غلط');
+	assert.equal(location.range.start.character, 7, 'عمود الاستيراد في ملف CRLF غلط');
+});
+
+test('الاستيراد المشوّه مش بيتفهرس', async () => {
+	const files = {
+		'/ws/أ/مشوه.alif': 'استورد العشوائي زيادة\nالعشوائي()\n',
+		'/ws/أ/سليم.alif': 'استورد العشوائي\nالعشوائي()\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	api.env.uiKind = api.UIKind.Desktop;
+
+	const definition = providerOf(log, 'definition');
+	const broken = fakeDocument(api, files['/ws/أ/مشوه.alif'], '/ws/أ/مشوه.alif');
+	assert.equal(
+		await definition.provideDefinition(broken, { line: 1, character: 2 }),
+		undefined,
+		'الاستيراد المشوّه اتعامل معاه كأنه استيراد سليم'
+	);
+	const good = fakeDocument(api, files['/ws/أ/سليم.alif'], '/ws/أ/سليم.alif');
+	assert.ok(
+		await definition.provideDefinition(good, { line: 1, character: 2 }),
+		'الاستيراد السليم مش متعرّف'
+	);
+});
+
+test('alif.interpreterPath بصيغة alif.exe بيلاقي مجلد library', async () => {
+	const base = mkdtempSync(join(tmpdir(), 'alif-exe-'));
+	mkdirSync(join(base, 'library'));
+	writeFileSync(join(base, 'alif.exe'), '');
+	const libraryFile = join(base, 'library', 'العشوائي.aliflib');
+	const files = {
+		'/ws/أ/مدمج.alif': 'استورد العشوائي\nالعشوائي()\n',
+		[libraryFile]: 'دالة رقم():\n    ارجع 4\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const nodeModules = { child_process: fakeChild, path: nodePath, fs: nodeFs };
+	const { log, api } = activate(nodeModules, (vscodeApi) => {
+		const state = fakeWorkspace(vscodeApi, files);
+		vscodeApi.workspace.findFiles = async () =>
+			Object.keys(state.files).filter((path) => path.startsWith('/ws'));
+		return state;
+	});
+	log.configuration = { interpreterPath: 'alif.exe' };
+	log.handlers.configChanged({ affectsConfiguration: (key) => key === 'alif.interpreterPath' });
+	api.env.uiKind = api.UIKind.Desktop;
+
+	const realPath = process.env.PATH;
+	process.env.PATH = base;
+	try {
+		const definition = providerOf(log, 'definition');
+		const document = fakeDocument(api, files['/ws/أ/مدمج.alif'], '/ws/أ/مدمج.alif');
+		const location = await definition.provideDefinition(document, { line: 1, character: 2 });
+		assert.ok(location, 'alif.exe مش لاقي مجلد library');
+		assert.equal(location.uri.fsPath, libraryFile, 'التعريف مش في ملف المكتبة');
+	} finally {
+		process.env.PATH = realPath;
+	}
+});
+
+test('ملف كبير باستيرادات كتير: المواضع صح ومفيش إعادة قراءة', async () => {
+	const lines = [];
+	for (let i = 0; i < 400; i++) {
+		lines.push('س' + i + ' = ' + i);
+		lines.push('استورد العشوائي');
+	}
+	lines.push('استورد التبادل');
+	lines.push('التبادل()');
+	const text = lines.join('\n') + '\n';
+	const files = { '/ws/كبير.alif': text };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	api.env.uiKind = api.UIKind.Desktop;
+
+	const definition = providerOf(log, 'definition');
+	const document = fakeDocument(api, text, '/ws/كبير.alif');
+	const location = await definition.provideDefinition(document, { line: lines.length - 1, character: 2 });
+	assert.ok(location, 'المكتبة المدمجة مش معرّفة في ملف كبير');
+	// آخر استيراد قبل سطر الاستخدام
+	assert.equal(location.range.start.line, lines.length - 2, 'سطر الاستيراد في الملف الكبير غلط');
+	assert.equal(location.range.start.character, 7, 'عمود الاستيراد في الملف الكبير غلط');
+});
+
+test('مخطط الملف بيرجّع الدوال والأصناف والمتغيرات متداخلة', async () => {
+	const text = [
+		'س = 5',
+		'دالة ترحيب(اسم):',
+		'    رسالة = "مرحبا"',
+		'    دالة داخلية():',
+		'        اطبع(رسالة)',
+		'    ارجع رسالة',
+		'',
+		'صنف شخص:',
+		'    العمر = 0',
+		'    دالة عرف():',
+		'        ارجع العمر',
+		'# تعليق فيه دالة مزيفة():',
+		'ص = 7',
+	].join('\n') + '\n';
+	const files = { '/ws/مخطط.alif': text };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const symbols = providerOf(log, 'documentSymbol');
+	const document = fakeDocument(api, text, '/ws/مخطط.alif');
+	const result = symbols.provideDocumentSymbols(document);
+
+	const names = result.map((symbol) => symbol.name);
+	assert.deepEqual(names, ['س', 'ترحيب', 'شخص', 'ص'], 'أسماء الرموز العلوية غلط');
+
+	const greeting = result.find((symbol) => symbol.name === 'ترحيب');
+	assert.equal(greeting.kind, api.SymbolKind.Function, 'نوع الدالة غلط');
+	assert.equal(greeting.range.start.line, 1, 'بداية الدالة غلط');
+	assert.equal(greeting.range.end.line, 5, 'نهاية الدالة مش على آخر سطر جوه البلوك');
+	assert.equal(greeting.selectionRange.start.line, 1, 'مكان اسم الدالة غلط');
+	assert.deepEqual(greeting.children.map((child) => child.name), ['رسالة', 'داخلية'], 'أبناء الدالة غلط');
+
+	const inner = greeting.children.find((child) => child.name === 'داخلية');
+	assert.equal(inner.kind, api.SymbolKind.Function, 'نوع الدالة الداخلية غلط');
+	assert.equal(inner.range.end.line, 4, 'نهاية الدالة الداخلية غلط');
+
+	const person = result.find((symbol) => symbol.name === 'شخص');
+	assert.equal(person.kind, api.SymbolKind.Class, 'نوع الصنف غلط');
+	assert.equal(person.range.start.line, 7, 'بداية الصنف غلط');
+	assert.equal(person.range.end.line, 10, 'نهاية الصنف غلط');
+	assert.deepEqual(person.children.map((child) => child.name), ['العمر', 'عرف'], 'أبناء الصنف غلط');
+
+	const variable = result.find((symbol) => symbol.name === 'س');
+	assert.equal(variable.kind, api.SymbolKind.Variable, 'نوع المتغير غلط');
+	assert.equal(variable.range.start.line, variable.range.end.line, 'المتغير لازم يكون سطر واحد');
+
+	assert.ok(
+		!result.some((symbol) => symbol.name === 'مزيفة'),
+		'التعليقات اتفهمت كتعريفات'
+	);
+});
+
+// أقل نسخة معلنة في المانيفست هي اللي بيتشحن عليها الملف، فممنوع أي صيغة أو API أحدث منها.
+// VS Code 1.14 = Electron 1.7 / Chrome 58، فمفيش Unicode property escapes ولا lookbehind
+// ولا optional chaining ولا nullish coalescing ولا أي API اتضافت بعد Chrome 58.
+test('الملف اللي بيتشحن ما فيهوش صيغة ولا API أحدث من أقل نسخة معلنة', () => {
+	const source = read('src/web.js');
+	// كل مدخل: [تعبير نمطي، وصف، أقل نسخة]. أي واحدة بتخلي الملف ما يتحللش أو يرمي على Chrome 58.
+	const forbidden = [
+		[/\\p\{/, 'Unicode property escapes', '64'],
+		[/\(\?<=|\(\?<!/, 'lookbehind', '62'],
+		[/\(\?</, 'named capture groups', '64'],
+		[/\?\./, 'optional chaining', '80'],
+		[/\?\?/, 'nullish coalescing', '80'],
+		[/\|\|=|&&=|\?\?=/, 'logical assignment', '85'],
+		[/\.trimStart\s*\(|\.trimEnd\s*\(/, 'String.trimStart/trimEnd', '66'],
+		[/\.at\s*\(/, 'Array.at', '92'],
+		[/\.replaceAll\s*\(/, 'String.replaceAll', '85'],
+		[/\.findLast(Index)?\s*\(/, 'Array.findLast/findLastIndex', '97'],
+		[/\.flat(Map)?\s*\(/, 'Array.flat/flatMap', '69'],
+		[/\bmatchAll\s*\(/, 'String.matchAll', '73'],
+		[/\bglobalThis\b/, 'globalThis', '71'],
+		[/Object\.fromEntries/, 'Object.fromEntries', '73'],
+		[/Object\.hasOwn/, 'Object.hasOwn', '93'],
+		[/\bstructuredClone\b/, 'structuredClone', '98'],
+		[/allSettled\s*\(/, 'Promise.allSettled', '76']
+	];
+	for (const [pattern, label, chrome] of forbidden) {
+		assert.equal(pattern.test(source), false, 'الملف اللي بيتشحن فيه ' + label + ' (Chrome ' + chrome + ')');
+	}
+	assert.doesNotThrow(() => new Function(source), 'الملف مش بيتحلل');
+});
+
+// ===== خط الأساس: تستات بتثبّت سلوك الإضافة الحالي، عشان أي بند جديد يكسر حاجة قديمة يبان =====
+
+test('خط الأساس: كل أمر في المانيفست متسجل، ومفيش providers ناقصة', () => {
+	const { log } = activate();
+	const declared = (contributes.commands || []).map((entry) => entry.command).sort();
+	const registered = log.commands.map((entry) => entry.id).sort();
+	assert.deepEqual(registered, declared, 'الأوامر المسجلة مش زي اللي المانيفست بيعلنها');
+
+	const kinds = [...new Set(log.providers.map((provider) => provider.kind))].sort();
+	assert.deepEqual(
+		kinds,
+		[
+			'callHierarchy',
+			'codeActions',
+			'completion',
+			'definition',
+			'documentHighlight',
+			'documentSymbol',
+			'foldingRange',
+			'formatting',
+			'hover',
+			'inlayHint',
+			'onTypeFormatting',
+			'references',
+			'rename',
+			'semanticTokens',
+			'signatureHelp',
+			'workspaceSymbol'
+		],
+		'مجموعة الـproviders اتغيرت'
+	);
+});
+
+test('خط الأساس: المقاطع 45، وكل مقطع له prefix وbody ووصف', () => {
+	const snippets = JSON.parse(read('src', 'snippets', 'alif.json'));
+	const names = Object.keys(snippets);
+	assert.equal(names.length, 45, 'عدد المقاطع اتغير');
+	for (const name of names) {
+		const snippet = snippets[name];
+		assert.ok(snippet.prefix, 'مقطع من غير prefix: ' + name);
+		assert.ok(snippet.body, 'مقطع من غير body: ' + name);
+		assert.ok(snippet.description, 'مقطع من غير وصف: ' + name);
+	}
+	for (const prefix of ['دالة', 'اذا', 'لاجل', 'صنف', 'حاول', 'لكل', 'لكلمع', 'دالةر', 'اذاكامل', 'طول', 'نوع']) {
+		assert.ok(
+			names.some((name) => String(snippets[name].prefix).startsWith(prefix)),
+			'مقطع أساسي ناقص: ' + prefix
+		);
+	}
+});
+
+test('ربط التشخيص بالوثائق: كل تشخيص له كود ولينك لوثائق ألف', () => {
+	const { log } = activate();
+	const document = {
+		languageId: 'alif',
+		lineCount: 1,
+		uri: { scheme: 'file', fsPath: '/tmp/وثائق.alif', toString: () => 'file:///tmp/وثائق.alif' },
+		getText: () => 'استورد وقت',
+	};
+	log.handlers.onDidOpen(document);
+	const sets = log.diagnostics[0].sets;
+	const items = sets[sets.length - 1].items;
+	assert.ok(items.length >= 1, 'مفيش تشخيصات على الاستيراد غير المستخدم');
+	for (const item of items) {
+		assert.ok(item.code && item.code.value, 'تشخيص من غير كود');
+		assert.ok(item.code.target, 'تشخيص من غير لينك وثائق');
+		const target = String(item.code.target.toString ? item.code.target.toString() : item.code.target);
+		assert.match(target + String(item.code.target.path || ''), /aliflang\.org\/docs/, 'لينك الوثائق غلط');
+	}
+	assert.equal(items[0].code.value, 'unused-import', 'كود الاستيراد غير المستخدم غلط');
+
+	// كل نوع تشخيص له كوده ولينكه
+	const cases = [
+		{ code: 'mixed-indentation', text: ' \tاطبع("س")\n' },
+		{ code: 'duplicate-definition', text: 'دالة جمع():\n\tارجع 1\nدالة جمع():\n\tارجع 2\n' },
+		{ code: 'block-indent', text: 'اذا صح:\nاطبع("س")\n' },
+		{ code: 'arity', text: 'دالة جمع(ا, ب):\n\tارجع ا\nجمع(1)\n' }
+	];
+	for (const item of cases) {
+		const fixture = {
+			languageId: 'alif',
+			lineCount: item.text.split('\n').length,
+			uri: {
+				scheme: 'file',
+				fsPath: '/tmp/' + item.code + '.alif',
+				toString: () => 'file:///tmp/' + item.code + '.alif'
+			},
+			getText: () => item.text
+		};
+		log.handlers.onDidOpen(fixture);
+		const found = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1].items;
+		const match = found.find((entry) => entry.code && entry.code.value === item.code);
+		assert.ok(match, 'مفيش تشخيص بكود ' + item.code);
+		assert.ok(match.code.target, 'تشخيص ' + item.code + ' من غير لينك وثائق');
+	}
+});
+
+test('الرموز الدلالية: اسم الدالة والصنف والمتغيّر بأنواعهم', () => {
+	const { log, api } = activate();
+	const entry = log.providers.find((item) => item.kind === 'semanticTokens');
+	assert.ok(entry, 'الرموز الدلالية مش متسجلة');
+	assert.deepEqual(entry.legend.tokenTypes, ['function', 'class', 'variable'], 'أنواع الرموز الدلالية غلط');
+
+	const text = ['س = 5', 'دالة جمع(ا):', '\tارجع ا', 'صنف شخص:', '\tعام الاسم'].join('\n');
+	const document = fakeDocument(api, text, '/ws/دلالي.alif');
+	const tokens = entry.provider.provideDocumentSemanticTokens(document);
+	const data = Array.from(tokens.data);
+	const decoded = [];
+	let line = 0;
+	let start = 0;
+	for (let i = 0; i < data.length; i += 5) {
+		line += data[i];
+		start = data[i] === 0 ? start + data[i + 1] : data[i + 1];
+		decoded.push({ line, start, length: data[i + 2], type: data[i + 3] });
+	}
+	assert.deepEqual(
+		decoded,
+		[
+			{ line: 0, start: 0, length: 1, type: 2 },
+			{ line: 1, start: 5, length: 3, type: 0 },
+			{ line: 3, start: 4, length: 3, type: 1 },
+		],
+		'الرموز الدلالية مش مطابقة للمتوقع'
+	);
+});
+
+test('قالب ملف جديد: الأمر بيفتح ملف ألف فيه استيراد ودالة رئيسية', async () => {
+	const { log } = activate();
+	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
+	await command('alif.newFile')();
+	const created = log.opened[log.opened.length - 1];
+	assert.equal(created.language, 'alif', 'القالب مش مفتوح كلغة ألف');
+	assert.match(created.content, /^استورد الرياضيات$/m, 'القالب مفيهوش مثال استيراد');
+	assert.match(created.content, /^دالة main\(\):$/m, 'القالب مفيهوش دالة رئيسية');
+	assert.match(created.content, /^\tاطبع\(/m, 'جسم الدالة في القالب مش متزحزح');
+	assert.match(created.content, /^main\(\)$/m, 'القالب مش بينادي الدالة الرئيسية');
+});
+
+test('عدّاد المشاكل في شريط الحالة: بيعدّ التحذيرات ويختفي على ملف نضيف', () => {
+	const { log, api } = activate();
+	const problems = log.statusBar[1];
+	assert.ok(problems, 'مفيش عنصر شريط حالة لعدّاد المشاكل');
+
+	const documentWithWarning = {
+		languageId: 'alif',
+		lineCount: 1,
+		uri: { scheme: 'file', fsPath: '/tmp/مشاكل.alif', toString: () => 'file:///tmp/مشاكل.alif' },
+		getText: () => 'استورد وقت',
+	};
+	api.window.activeTextEditor = { document: documentWithWarning };
+	log.handlers.onDidOpen(documentWithWarning);
+	assert.equal(problems.text, '$(warning) 1', 'عدد التحذيرات في العدّاد غلط');
+	assert.ok(problems.visible, 'العدّاد مخفي مع إن فيه تحذير');
+	assert.match(problems.tooltip, /تحذير/, 'تلميح العدّاد مش بيشرح العدد');
+
+	const cleanDocument = {
+		languageId: 'alif',
+		lineCount: 1,
+		uri: { scheme: 'file', fsPath: '/tmp/نضيف.alif', toString: () => 'file:///tmp/نضيف.alif' },
+		getText: () => 'اطبع("تم")',
+	};
+	api.window.activeTextEditor = { document: cleanDocument };
+	log.handlers.onDidOpen(cleanDocument);
+	assert.equal(problems.visible, false, 'العدّاد فضل ظاهر على ملف مفيهوش مشاكل');
+});
+
+test('طي البلوكات: الدالة والصنف والشرط والتعليقات المتتالية', () => {
+	const { log, api } = activate();
+	const text = [
+		'# تعليق أول',
+		'# تعليق تاني',
+		'دالة جمع(ا, ب):',
+		'\tاذا ا > ب:',
+		'\t\tارجع ا',
+		'\tارجع ب',
+		'',
+		'صنف شخص:',
+		'\tعام الاسم',
+		'',
+		'اطبع("خلاص")',
+	].join('\n');
+	const document = fakeDocument(api, text, '/ws/طي.alif');
+	const ranges = providerOf(log, 'foldingRange').provideFoldingRanges(document);
+	const at = (line) => ranges.find((range) => range.start === line);
+
+	assert.ok(at(0), 'التعليقات المتتالية ما اتطوتش');
+	assert.equal(at(0).end, 1, 'مدى التعليقات غلط');
+	assert.equal(at(0).kind, 'comment', 'نوع طي التعليقات غلط');
+	assert.ok(at(2), 'الدالة ما اتطوتش');
+	assert.equal(at(2).end, 5, 'مدى طي الدالة لازم يوصل آخر سطر في جسمها');
+	assert.ok(at(3), 'الشرط اللي جوه الدالة ما اتطوىش');
+	assert.equal(at(3).end, 4, 'مدى طي الشرط غلط');
+	assert.ok(at(7), 'الصنف ما اتطوىش');
+	assert.equal(at(7).end, 8, 'مدى طي الصنف غلط');
+	assert.equal(at(10), undefined, 'سطر عادي اتطوى');
+
+	// تعليق في آخر سطر الفاتحة مش بيمنع الطي، وفروع والا/اواذا بتتدخل في نفس الطي
+	const withComment = [
+		'اذا صح:  # الشرط الأول',
+		'\tاطبع("أ")',
+		'اواذا خطأ:',
+		'\tاطبع("ب")',
+		'والا:',
+		'\tاطبع("ج")',
+		'',
+		'اطبع("بعد")',
+	].join('\n');
+	const document2 = fakeDocument(api, withComment, '/ws/فروع.alif');
+	const ranges2 = providerOf(log, 'foldingRange').provideFoldingRanges(document2);
+	const block = ranges2.find((range) => range.start === 0);
+	assert.ok(block, 'الطي اتمنع بسبب تعليق في آخر سطر الفاتحة');
+	assert.equal(block.end, 5, 'فروع اواذا/والا مش داخلة في الطي');
+});
+
+test('المقاطع: كل prefix فريد، والجديد مبني على كلمات اللغة', () => {
+	const snippets = JSON.parse(read('src', 'snippets', 'alif.json'));
+	const prefixes = Object.values(snippets).map((snippet) => String(snippet.prefix));
+	assert.equal(new Set(prefixes).size, prefixes.length, 'في prefix متكرر بين المقاطع');
+
+	const firstLine = (prefix) => String(snippets[Object.keys(snippets).find((name) => String(snippets[name].prefix) === prefix)].body[0]);
+	for (const prefix of ['لكل', 'لكلمع', 'دالةر', 'دالةب', 'اذاكامل', 'طول', 'نوع', 'قاموسف', 'اطبعم']) {
+		assert.ok(prefixes.includes(prefix), 'مقطع جديد ناقص: ' + prefix);
+	}
+	assert.match(firstLine('لكل'), /^لاجل \$\{1:العنصر\} في /, 'حلقة على قائمة مش على شكل لاجل ... في ...');
+	assert.match(firstLine('لكلمع'), /^لاجل .*مدى\(طول\(/, 'حلقة العداد مش مبنية على مدى وطول');
+	assert.match(firstLine('دالةر'), /^دالة /, 'دالة بترجع قيمة مش بادئة بـدالة');
+	assert.match(snippets[Object.keys(snippets).find((name) => String(snippets[name].prefix) === 'دالةر')].body.join('\n'), /ارجع /, 'دالة الإرجاع مفيهاش ارجع');
+	assert.match(firstLine('اذاكامل'), /^اذا /, 'الشرط الكامل مش بادئ بـاذا');
+	assert.match(snippets[Object.keys(snippets).find((name) => String(snippets[name].prefix) === 'اذاكامل')].body.join('\n'), /والا:/, 'الشرط الكامل مفيهوش والا');
+	assert.match(firstLine('اطبعم'), /^اطبع\(م"/, 'الطبع المنسق مش مبني على نص منسق');
+});
+
+test('خط الأساس: الإكمال بيجيب أسماء المستخدمة وكلمات اللغة بشرحها', () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild });
+	const document = fakeDocument(api, 'س = 5\nاطبع(س)\n', '/ws/إكمال.alif');
+	const items = providerOf(log, 'completion').provideCompletionItems(document, new api.Position(1, 0));
+	const byLabel = (label) => items.find((item) => String(item.label) === label);
+
+	assert.ok(byLabel('س'), 'اسم المستخدم مش في الإكمال');
+	assert.equal(byLabel('س').kind, api.CompletionItemKind.Variable, 'نوع اسم المستخدم غلط');
+	for (const keyword of ['اذا', 'لاجل', 'ارجع']) {
+		const item = byLabel(keyword);
+		assert.ok(item, 'كلمة اللغة مش في الإكمال: ' + keyword);
+		assert.equal(item.kind, api.CompletionItemKind.Keyword, 'نوع كلمة اللغة غلط: ' + keyword);
+		assert.ok(item.documentation, 'كلمة اللغة من غير شرح: ' + keyword);
+	}
+});
+
+test('خط الأساس: التشخيصات بتنبّه على التزحزح بس', () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild });
+	const bad = fakeDocument(api, 'اذا صحيح\nاطبع(1)\n', '/ws/سيء.alif');
+	const good = fakeDocument(api, 'اذا صحيح\n    اطبع(1)\n', '/ws/سليم.alif');
+	const run = (document) => {
+		log.handlers.onDidOpen(document);
+		const last = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return last.items;
+	};
+	assert.equal(run(bad).length, 1, 'التشخيص مش بينبّه على البلوك اللي مش متزحزح');
+	assert.equal(run(good).length, 0, 'فيه تشخيص على كود سليم');
+});
+
+test('خط الأساس: الهوفر بيعرض شرح الكلمة، وتعريف المكتبة المدمجة بيروح لسطر الاستيراد', async () => {
+	const files = { '/ws/مكتبة.alif': 'استورد الرياضيات\n\nدالة مرحبا():\n    اطبع(1)\n' };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const document = fakeDocument(api, files['/ws/مكتبة.alif'], '/ws/مكتبة.alif');
+
+	const hover = providerOf(log, 'hover').provideHover(document, { line: 2, character: 1 });
+	assert.ok(hover, 'مفيش شرح عند المرور على كلمة من كلمات اللغة');
+	assert.ok(String(hover.contents.value).length > 10, 'الشرح فاضي');
+
+	const definition = await providerOf(log, 'definition').provideDefinition(document, new api.Position(0, 8));
+	assert.ok(definition, 'تعريف المكتبة المدمجة مش راجع حاجة');
+	const location = Array.isArray(definition) ? definition[0] : definition;
+	assert.ok(location && location.uri, 'التعريف مش فيه مسار');
+});
+
+test('خط الأساس: شريط الحالة والتنسيق زي ما هما', () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => {
+		vscodeApi.env.uiKind = vscodeApi.UIKind.Desktop;
+	});
+	assert.ok(log.statusBar.length >= 1, 'مفيش شريط حالة');
+	// شريط الحالة موجود؛ سلوك الإصدار نفسه متغطي في تست شريط الحالة بتاع الإصدار
+	assert.ok('text' in log.statusBar[0], 'شريط الحالة مش متسجل');
+
+	const messy = fakeDocument(api, 'س = 1   \n\n\n\nص = 2\n', '/ws/تنسيق.alif');
+	const edits = providerOf(log, 'formatting').provideDocumentFormattingEdits(messy);
+	assert.equal(edits.length, 1, 'التنسيق مش راجع تعديل واحد');
+	assert.equal(edits[0].newText, 'س = 1\n\nص = 2\n', 'ناتج التنسيق اتغير');
+});
+
+test('تظليل الظهورات بيلاقي كل ظهورات الاسم في الملف', async () => {
+	const text = [
+		'س = 5',
+		'ص = س + 1',
+		'اطبع("س = 10")  # س في تعليق',
+		'دالة جمع(س):',
+		'    ارجع س',
+	].join('\n') + '\n';
+	const files = { '/ws/تظليل.alif': text };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const highlight = providerOf(log, 'documentHighlight');
+	const document = fakeDocument(api, text, '/ws/تظليل.alif');
+
+	const found = highlight.provideDocumentHighlights(document, { line: 1, character: 5 });
+	const lines = found.map((item) => item.range.start.line);
+	assert.deepEqual(lines, [0, 1, 3, 4], 'الظهورات غلط أو داخلة نص وتعليق');
+	assert.ok(found.every((item) => item.kind === api.DocumentHighlightKind.Text), 'نوع التظليل غلط');
+	assert.deepEqual(
+		{ start: found[0].range.start.character, end: found[0].range.end.character },
+		{ start: 0, end: 1 },
+		'مدى التظليل غلط'
+	);
+
+});
+
+test('رموز مساحة العمل بتدور في كل المشروع من الفهرس', async () => {
+	const files = {
+		'/ws/أ/حزمة.alif': 'دالة ترحيب():\n    اطبع("مرحبا")\n',
+		'/ws/أ/صنف.alif': 'صنف شخص:\n    العمر = 0\n',
+		'/ws/أ/متغير.alif': 'عداد = 1\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const symbols = providerOf(log, 'workspaceSymbol');
+
+	const all = await symbols.provideWorkspaceSymbols('');
+	const names = all.map((item) => item.name);
+	for (const expected of ['ترحيب', 'شخص', 'عداد']) {
+		assert.ok(names.includes(expected), 'الرمز ' + expected + ' مش في رموز مساحة العمل');
+	}
+
+	const byName = (name) => all.find((item) => item.name === name);
+	assert.equal(byName('ترحيب').kind, api.SymbolKind.Function, 'نوع الدالة غلط');
+	assert.equal(byName('شخص').kind, api.SymbolKind.Class, 'نوع الصنف غلط');
+	assert.equal(byName('عداد').kind, api.SymbolKind.Variable, 'نوع المتغير غلط');
+	assert.equal(byName('ترحيب').location.uri.fsPath, '/ws/أ/حزمة.alif', 'مكان الدالة غلط');
+
+	const filtered = await symbols.provideWorkspaceSymbols('ترح');
+	assert.deepEqual(filtered.map((item) => item.name), ['ترحيب'], 'الفلترة بالبحث غلط');
+
+	assert.deepEqual(await symbols.provideWorkspaceSymbols('مفيش_كده'), [], 'بحث مش موجود رجّع نتايج');
+});
+
+test('إعادة التسمية بتغير الاسم في كل المشروع وترفض الأسماء الغلط', async () => {
+	const files = {
+		'/ws/أ/حزمة.alif': 'دالة ترحيب():\n    اطبع("مرحبا")\n',
+		'/ws/أ/مستخدم.alif': 'من أ.حزمة استورد ترحيب\nترحيب()\n',
+		'/ws/أ/محلي.alif': 'س = 5\nص = س + 1\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const rename = providerOf(log, 'rename');
+	const document = fakeDocument(api, files['/ws/أ/حزمة.alif'], '/ws/أ/حزمة.alif');
+
+	// الاسم اللي تحت المؤشر
+	const prepared = rename.prepareRename(document, { line: 0, character: 7 });
+	assert.ok(prepared, 'prepareRename رجّع null للاسم الصالح');
+	assert.equal(prepared.placeholder, 'ترحيب', 'الاسم المقترح غلط');
+
+	// إعادة التسمية: كل الظهورات في كل الملفات
+	const edit = await rename.provideRenameEdits(document, { line: 0, character: 7 }, 'أهلا');
+	assert.ok(edit, 'مفيش تعديلات لإعادة التسمية');
+	const places = edit.edits.map((item) => item.uri.fsPath + ':' + item.range.start.line);
+	assert.ok(places.includes('/ws/أ/حزمة.alif:0'), 'التعريف مش في التعديلات');
+	assert.ok(places.includes('/ws/أ/مستخدم.alif:0'), 'سطر الاستيراد مش في التعديلات');
+	assert.ok(places.includes('/ws/أ/مستخدم.alif:1'), 'الاستخدام مش في التعديلات');
+	assert.ok(edit.edits.every((item) => item.newText === 'أهلا'), 'النص الجديد غلط');
+
+	// أسماء مرفوضة: كلمة من اللغة، مكتبة مدمجة، ورمز مش صالح
+	assert.equal(await rename.provideRenameEdits(document, { line: 0, character: 7 }, 'دالة'), null, 'قبلت كلمة من كلمات اللغة');
+	assert.equal(await rename.provideRenameEdits(document, { line: 0, character: 7 }, 'الوقت'), null, 'قبلت اسم مكتبة مدمجة');
+	assert.equal(await rename.provideRenameEdits(document, { line: 0, character: 7 }, 'اسم-غلط'), null, 'قبلت اسم فيه شرطة');
+	assert.equal(await rename.provideRenameEdits(document, { line: 0, character: 7 }, ''), null, 'قبلت اسم فاضي');
+
+	// اسم مش معرّف في المشروع: مفيش تعديلات
+	const unknown = fakeDocument(api, 'اطبع(مجهول)\n', '/ws/أ/مجهول.alif');
+	assert.equal(await rename.provideRenameEdits(unknown, { line: 0, character: 6 }, 'جديد'), null, 'قبلت إعادة تسمية لاسم مش معرّف');
+
+	// متغير محلي بيتغير في ملفه
+	const local = fakeDocument(api, files['/ws/أ/محلي.alif'], '/ws/أ/محلي.alif');
+	const localEdit = await rename.provideRenameEdits(local, { line: 1, character: 5 }, 'ع');
+	assert.ok(localEdit, 'إعادة تسمية متغير محلي مش شغالة');
+	assert.deepEqual(
+		localEdit.edits.map((item) => item.range.start.line).sort(),
+		[0, 1],
+		'إعادة تسمية المتغير المحلي مش مغطية كل الظهورات'
+	);
+});
+
+test('إجراءات الكود: استيراد ناقص، استيراد غير مستخدم، وترتيب الاستيرادات', async () => {
+	const files = {
+		'/ws/أ/حزمة.alif': 'دالة ترحيب():\n    اطبع("مرحبا")\n',
+		'/ws/أ/مستخدم.alif': 'ترحيب()\n',
+		'/ws/أ/زايد.alif': 'استورد أ.حزمة\nاستورد الرياضيات\nحزمة()\n',
+		'/ws/أ/مبعتر.alif': 'استورد الرياضيات\nاستورد أ.حزمة\nس = 1\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const actions = providerOf(log, 'codeActions');
+
+	// استيراد ناقص: اسم معرّف في ملف تاني
+	const user = fakeDocument(api, files['/ws/أ/مستخدم.alif'], '/ws/أ/مستخدم.alif');
+	const missing = await actions.provideCodeActions(user, new api.Range(0, 0, 0, 5));
+	const importAction = missing.find((action) => action.title === 'استورد ترحيب');
+	assert.ok(importAction, 'مفيش إجراء استيراد للاسم الناقص');
+	assert.equal(importAction.kind, api.CodeActionKind.QuickFix, 'نوع إجراء الاستيراد غلط');
+	assert.deepEqual(
+		importAction.edit.edits.map((item) => item.newText),
+		['من أ.حزمة استورد ترحيب\n'],
+		'نص الاستيراد المقترح غلط'
+	);
+
+	// استيراد غير مستخدم
+	const extra = fakeDocument(api, files['/ws/أ/زايد.alif'], '/ws/أ/زايد.alif');
+	const unused = await actions.provideCodeActions(extra, new api.Range(2, 0, 2, 3));
+	const unusedTitles = unused.map((action) => action.title);
+	assert.ok(
+		unusedTitles.some((title) => title.includes('الرياضيات')),
+		'مفيش إجراء لحذف استيراد غير مستخدم'
+	);
+	assert.ok(
+		!unusedTitles.some((title) => title.includes('حزمة')),
+		'الاستيراد المستخدم اتعرض للحذف'
+	);
+
+	// اسم جوه نص: مفيش اقتراح استيراد حتى لو الاسم معرّف في ملف تاني
+	const insideString = fakeDocument(api, 'اطبع("ترحيب")\n', '/ws/أ/جوه_نص.alif');
+	const stringActions = await actions.provideCodeActions(insideString, new api.Range(0, 7, 0, 7));
+	assert.ok(
+		!stringActions.some((action) => String(action.title).startsWith('استورد')),
+		'اتعرض استيراد لاسم جوه نص'
+	);
+
+	// ترتيب الاستيرادات
+	const messy = fakeDocument(api, files['/ws/أ/مبعتر.alif'], '/ws/أ/مبعتر.alif');
+	const organize = (await actions.provideCodeActions(messy, new api.Range(0, 0, 0, 0))).find(
+		(action) => action.kind === api.CodeActionKind.SourceOrganizeImports
+	);
+	assert.ok(organize, 'مفيش إجراء ترتيب الاستيرادات');
+	assert.deepEqual(
+		organize.edit.edits.map((item) => item.newText),
+		['استورد أ.حزمة\nاستورد الرياضيات'],
+		'ترتيب الاستيرادات غلط'
+	);
+
+	// تعليق بين مجموعتين: الترتيب بيمس المجموعة اللي بعد التعليق بس، والتعليق بيفضل مكانه
+	const withComment = fakeDocument(api, 'استورد الرياضيات\n# تعليق\nاستورد ب\nاستورد أ\n', '/ws/أ/تعليق.alif');
+	const grouped = (await actions.provideCodeActions(withComment, new api.Range(0, 0, 0, 0))).find(
+		(action) => action.kind === api.CodeActionKind.SourceOrganizeImports
+	);
+	assert.ok(grouped, 'مفيش إجراء ترتيب للاستيرادات اللي بعد تعليق');
+	assert.equal(grouped.edit.edits.length, 1, 'الترتيب عدّل أكتر من مجموعة');
+	assert.equal(grouped.edit.edits[0].range.start.line, 2, 'الترتيب بدأ من سطر غلط وده بيمسح التعليق');
+	assert.equal(grouped.edit.edits[0].newText, 'استورد أ\nاستورد ب', 'ترتيب المجموعة التانية غلط');
+});
+
+test('تنسيق أثناء الكتابة بيشتغل على الحرف اللي اتكتب مش آخر حرف في السطر', () => {
+	const { log, api } = activate();
+	const provider = log.providers.find((entry) => entry.kind === 'onTypeFormatting');
+	assert.ok(provider, 'مفيش provider للتنسيق أثناء الكتابة');
+
+	const document = fakeDocument(api, 'اطبع( س ) + اطبع( ص )', '/ws/سطر.alif');
+	const atFirstClose = document.lineAt(0).text.indexOf(')') + 1;
+	const edits = provider.provider.provideOnTypeFormattingEdits(document, new api.Position(0, atFirstClose), ')');
+	assert.equal(edits.length, 1, 'مفيش تعديل على القوس اللي اتكتب');
+	assert.equal(edits[0].newText, 'اطبع(س) + اطبع( ص )', 'التنسيق مسّ نداء تاني في نفس السطر');
+});
+
+test('تلميحات أسماء المعاملات بتظهر عند النداء وبتتقفل من الإعدادات', () => {
+	const { log } = activate();
+	const provider = log.providers.find((entry) => entry.kind === 'inlayHint');
+	assert.ok(provider, 'مفيش provider لتلميحات أسماء المعاملات');
+
+	const lines = [
+		'دالة رسم (س، عرض = 10)',
+		'\tاطبع(س، عرض)',
+		'رسم(س، 20)',
+		'رسم(عرض = 5, س)',
+		'رسم(',
+		'\tس',
+		')',
+		'رسم(س)',
+	];
+	const document = {
+		languageId: 'alif',
+		lineCount: lines.length,
+		uri: { scheme: 'file', fsPath: '/tmp/hints.alif', toString: () => 'file:///tmp/hints.alif' },
+		getText: () => lines.join('\n'),
+	};
+	const hintsOf = (range) => provider.provider.provideInlayHints(document, range);
+
+	const all = hintsOf({ start: { line: 0 }, end: { line: lines.length - 1 } });
+	assert.deepEqual(
+		all.map((hint) => [hint.position.line, hint.position.character, hint.label]),
+		[
+			[2, 4, 'س:'],
+			[2, 7, 'عرض:'],
+			[7, 4, 'س:'],
+		],
+		'التلميحات ظهرت في مكان غلط أو عددها غلط'
+	);
+	assert.equal(all[0].kind, 2, 'نوع التلميح مش معامل');
+	assert.equal(all[0].paddingRight, true, 'التلميح مش مفصول عن القيمة بمسافة');
+
+	// المدى بيمشي على الأسطر المطلوبة بس
+	assert.equal(hintsOf({ start: { line: 2 }, end: { line: 2 } }).length, 2, 'تصفية المدى مش شغالة');
+
+	// الإعداد بيقفل الميزة
+	log.configuration = { 'inlayHints.parameterNames': false };
+	assert.equal(
+		hintsOf({ start: { line: 0 }, end: { line: lines.length - 1 } }).length,
+		0,
+		'إعداد التلميحات مش بيقفلها'
+	);
+	log.configuration = {};
+	assert.equal(
+		hintsOf({ start: { line: 0 }, end: { line: lines.length - 1 } }).length,
+		3,
+		'التلميحات مش راجعة بعد ما الإعداد اتفتح تاني'
+	);
+});
+
+test('الإكمال بيرتّب بالأقرب نطاقًا والأكتر استخدامًا، وبيوري شرح الكلمة', async () => {
+	const files = {
+		'/ws/تاني.alif': 'كثير_الاستخدام()\nكثير_الاستخدام()\nكثير_الاستخدام()\nكثير_الاستخدام()\nكثير_الاستخدام()\n',
+	};
+	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	// الفهرس بيتبني أول ما أي provider بيتنادى، فبنبنيه من رموز مساحة العمل
+	await providerOf(log, 'workspaceSymbol').provideWorkspaceSymbols('');
+
+	const text = [
+		'محلي = 1',
+		'دالة غلاف ()',
+		'\tجوه_النطاق = 2',
+		'\tاطبع(جوه_النطاق)',
+		'\tاطبع(كثير_الاستخدام، قليل_الاستخدام، كلمة_عادية)',
+		'\t',
+	].join('\n');
+	const document = fakeDocument(api, text);
+	const items = providerOf(log, 'completion').provideCompletionItems(document, new api.Position(5, 1));
+	const labels = items.map((item) => String(item.label));
+	const at = (label) => labels.indexOf(label);
+
+	assert.ok(at('جوه_النطاق') !== -1, 'اسم النطاق مش موجود في الإكمال');
+	assert.ok(at('جوه_النطاق') < at('محلي'), 'اسم النطاق مش قبل اسم الملف');
+	assert.ok(at('محلي') < at('كلمة_عادية'), 'اسم معرّف في الملف مش قبل كلمة عادية');
+	assert.ok(
+		at('كثير_الاستخدام') < at('قليل_الاستخدام'),
+		'الاسم الأكتر استخدامًا في المشروع مش قبل الأقل'
+	);
+
+	// الترتيب اللي حسبناه هو اللي بيتعرض
+	const sortTexts = items.map((item) => String(item.sortText));
+	assert.deepEqual([...sortTexts].sort(), sortTexts, 'مفاتيح الترتيب مش تصاعدية');
+	assert.equal(new Set(labels).size, labels.length, 'فيه اقتراحات مكررة');
+});
+
+test('مخطط الملف: نهاية جوه المدى، وإعادة الإسناد مش رمز جديد، والمتغير مش حاوية', () => {
+	const text = [
+		'دالة بتنتهي():',
+		'    س = 1',
+		'    س = 2',
+		'نهاية',
+		'س = 3',
+		'اذا س > 1:',
+		'    جوه = 4',
+		'نهاية',
+	].join('\n') + '\n';
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, {}));
+	const document = fakeDocument(api, text, '/ws/نهاية.alif');
+	const result = providerOf(log, 'documentSymbol').provideDocumentSymbols(document);
+
+	const fn = result.find((symbol) => symbol.name === 'بتنتهي');
+	assert.ok(fn, 'الدالة مش موجودة في المخطط');
+	assert.equal(fn.range.end.line, 3, 'سطر نهاية مش جوه مدى الدالة');
+	assert.deepEqual(fn.children.map((child) => child.name), ['س'], 'إعادة الإسناد عملت رمز تاني');
+
+	const top = result.map((symbol) => symbol.name);
+	assert.equal(top.filter((name) => name === 'س').length, 1, 'المتغير العلوي اتكرر');
+	assert.ok(!fn.children.some((child) => child.name === 'جوه'), 'المتغير بقى حاوية للي بعده');
+});
+
+test('إعادة التسمية مش بتلمس رمز بنفس الاسم في ملف مش بيستورده', async () => {
+	const files = {
+		'/ws/أ/معرّف.alif': 'دالة احسب (س)\n    ارجع س\n',
+		'/ws/ب/تاني.alif': 'دالة احسب (ص)\n    ارجع ص\n',
+		'/ws/ب/مستخدم.alif': 'من أ.معرّف استورد احسب\nاحسب(1)\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	await providerOf(log, 'workspaceSymbol').provideWorkspaceSymbols('');
+	const document = fakeDocument(api, files['/ws/أ/معرّف.alif'], '/ws/أ/معرّف.alif');
+	const edit = await providerOf(log, 'rename').provideRenameEdits(document, new api.Position(0, 6), 'عدّ');
+	assert.ok(edit, 'إعادة التسمية مش راجعة تعديلات');
+	const touched = [...new Set(edit.edits.map((item) => item.uri.toString()))].sort();
+	assert.deepEqual(
+		touched,
+		['file:///ws/أ/معرّف.alif', 'file:///ws/ب/مستخدم.alif'],
+		'إعادة التسمية لمست ملف مالوش علاقة بالاسم'
+	);
+});
+
+test('مفيش تظليل ولا استيراد مقترح لكلمة جوه نص، والكلمة المحجوزة مش بتتسمى', async () => {
+	const files = { '/ws/نص.alif': 'اطبع("س")\n# دالة س\n' };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const document = fakeDocument(api, files['/ws/نص.alif'], '/ws/نص.alif');
+	const highlights = providerOf(log, 'documentHighlight').provideDocumentHighlights(document, new api.Position(0, 7));
+	assert.deepEqual(highlights, [], 'التظليل اشتغل جوه نص');
+	const comment = providerOf(log, 'documentHighlight').provideDocumentHighlights(document, new api.Position(1, 8));
+	assert.deepEqual(comment, [], 'التظليل اشتغل جوه تعليق');
+	const rename = providerOf(log, 'rename');
+	assert.equal(rename.prepareRename(document, new api.Position(0, 7)), null, 'التسمية اشتغلت جوه نص');
+	assert.equal(rename.prepareRename(document, new api.Position(1, 8)), null, 'التسمية اشتغلت جوه تعليق');
+});
+
+test('شيل الاستيراد بيمسح الاستيراد المقسم على سطرين، ومفيش استيراد لاسم متستورد أصلًا', async () => {
+	const files = {
+		'/ws/أ/حزمة.alif': 'دالة رسم (س)\n    ارجع س\n',
+		'/ws/مقسم.alif': 'استورد\nأ.حزمة\n',
+		'/ws/فيه.alif': 'من أ.حزمة استورد رسم\nرسم(1)\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const codeActions = providerOf(log, 'codeActions');
+
+	const split = fakeDocument(api, files['/ws/مقسم.alif'], '/ws/مقسم.alif');
+	const splitActions = await codeActions.provideCodeActions(split, new api.Range(1, 0, 1, 3));
+	const removal = splitActions.find((action) => String(action.title).includes('شيل الاستيراد'));
+	assert.ok(removal, 'مفيش إجراء شيل للاستيراد المقسم');
+	const deleted = removal.edit.edits.find((item) => item.deleted);
+	assert.equal(deleted.range.start.line, 0, 'المسح مش بيبدأ من أول سطر الاستيراد');
+	assert.equal(deleted.range.end.line, 2, 'المسح مش شامل سطرين الاستيراد');
+});
+
+test('رموز مساحة العمل بتقف عند 200 نتيجة', async () => {
+	const lines = [];
+	for (let i = 1; i <= 250; i++) {
+		lines.push('دالة ع' + i + ' ()');
+		lines.push('    ارجع ' + i);
+	}
+	const files = { '/ws/كبير.alif': lines.join('\n') + '\n' };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const results = await providerOf(log, 'workspaceSymbol').provideWorkspaceSymbols('');
+	assert.equal(results.length, 200, 'عدد نتائج رموز مساحة العمل مش عند السقف');
+});
+
+test('شيل الاستيراد بيمسح سطر الرياضيات بالظبط ومش بيمسح المستخدم', async () => {
+	const text = 'استورد الرياضيات\nاستورد وقت\nقيمة = 1\nوقت.انتظر(قيمة)\n';
+	const files = { '/ws/استيرادات.alif': text };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const document = fakeDocument(api, text, '/ws/استيرادات.alif');
+	const actions = await providerOf(log, 'codeActions').provideCodeActions(document, new api.Range(0, 0, 0, 0));
+	const removals = actions.filter((action) => String(action.title).includes('شيل الاستيراد'));
+	assert.equal(removals.length, 1, 'عدد إجراءات شيل الاستيراد غلط: ' + removals.map((a) => a.title).join(' | '));
+	assert.ok(String(removals[0].title).includes('الرياضيات'), 'الإجراء اتوجه للاستيراد الغلط');
+	const deleted = removals[0].edit.edits.find((item) => item.deleted);
+	assert.equal(deleted.range.start.line, 0, 'المسح مش على سطر الرياضيات');
+	assert.equal(deleted.range.end.line, 1, 'المسح مش على سطر واحد بالظبط');
+});
+
+test('prepareRename بيرفض الكلمات المحجوزة وبيقبل الاسم العادي', () => {
+	const text = 'دالة احسب (س)\n    ارجع س\n';
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild });
+	const document = fakeDocument(api, text);
+	const rename = providerOf(log, 'rename');
+	assert.equal(rename.prepareRename(document, new api.Position(0, 2)), null, 'prepareRename قبل كلمة محجوزة');
+	assert.ok(rename.prepareRename(document, new api.Position(0, 7)), 'prepareRename رفض اسم عادي');
+});
+
+test('رموز مساحة العمل بتشوف تعديل ملف مفتوح لسه ما اتحفظش', async () => {
+	const files = { '/ws/مفتوح.alif': 'دالة قديمة ()\n    ارجع 1\n' };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const symbols = providerOf(log, 'workspaceSymbol');
+	await symbols.provideWorkspaceSymbols('');
+
+	const open = fakeDocument(api, 'دالة جديدة ()\n    ارجع 1\n', '/ws/مفتوح.alif');
+	open.version = 2;
+	api.workspace.textDocuments.push(open);
+	const names = (await symbols.provideWorkspaceSymbols('')).map((item) => item.name);
+	assert.ok(names.includes('جديدة'), 'تعديل الملف المفتوح مش ظاهر في رموز مساحة العمل');
+	assert.ok(!names.includes('قديمة'), 'الاسم القديم لسه ظاهر بعد التعديل');
+});
+
+test('الإكمال بيجيب أسماء الدوال والأصناف من ملفات المشروع', async () => {
+	const files = { '/ws/أ/مساعدة.alif': 'دالة رسم_شكل (س)\n    ارجع س\n\nصنف شكل\n    العمر = 1\n' };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	await providerOf(log, 'workspaceSymbol').provideWorkspaceSymbols('');
+
+	const document = fakeDocument(api, 'قيمتي = 1\n', '/ws/برنامج.alif');
+	const items = providerOf(log, 'completion').provideCompletionItems(document, new api.Position(1, 0));
+	const byLabel = (label) => items.find((item) => String(item.label) === label);
+	const labels = items.map((item) => String(item.label));
+
+	assert.ok(byLabel('رسم_شكل'), 'اسم الدالة من ملف تاني مش في الإكمال');
+	assert.equal(byLabel('رسم_شكل').kind, api.CompletionItemKind.Function, 'نوع اقتراح الدالة غلط');
+	assert.match(String(byLabel('رسم_شكل').detail), /أ\.مساعدة/, 'الاقتراح مش بيقول الاسم جاي من فين');
+	assert.ok(byLabel('شكل'), 'اسم الصنف من ملف تاني مش في الإكمال');
+	assert.equal(byLabel('شكل').kind, api.CompletionItemKind.Class, 'نوع اقتراح الصنف غلط');
+	assert.ok(labels.indexOf('قيمتي') < labels.indexOf('رسم_شكل'), 'اسم الملف مش قبل اسم المشروع');
+});
+
+test('تنسيق أثناء الكتابة بيصلّح السطر عند القوس والنقطتين', () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild });
+	const provider = providerOf(log, 'onTypeFormatting');
+	const document = fakeDocument(api, 'اطبع( س )   \nدالة أ (س) :\n', '/ws/تنسيق.alif');
+	// VS Code بيبعت الموضع بعد الحرف اللي اتكتب، فبنجيب مكان آخر حرف من نوعه في السطر
+	const editsAt = (line, ch) => {
+		const text = document.lineAt(line).text;
+		const at = text.lastIndexOf(ch) + 1;
+		return provider.provideOnTypeFormattingEdits(document, new api.Position(line, at), ch);
+	};
+
+	assert.equal(editsAt(0, ')')[0].newText, 'اطبع(س)', 'القوس مش بينضّف السطر');
+	assert.equal(editsAt(1, ':')[0].newText, 'دالة أ (س):', 'النقطتين مش بينضّفوا السطر');
+	assert.deepEqual(editsAt(0, 'س'), [], 'التنسيق اشتغل على حرف مش من المشغّلات');
+});
+
+test('تسلسل النداء: مين بينادي الدالة ومين بتنادي', async () => {
+	const files = {
+		'/ws/أ/مكتبة.alif': 'دالة مساعدة (س)\n    ارجع س\n\nدالة رئيسية (س)\n    مساعدة(س)\n    اطبع(س)\n',
+		'/ws/ب/مستخدم.alif': 'من أ.مكتبة استورد رئيسية\n\nدالة غلاف ()\n    رئيسية(1)\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	await providerOf(log, 'workspaceSymbol').provideWorkspaceSymbols('');
+	const provider = providerOf(log, 'callHierarchy');
+
+	const library = fakeDocument(api, files['/ws/أ/مكتبة.alif'], '/ws/أ/مكتبة.alif');
+	const prepared = await provider.prepareCallHierarchy(library, new api.Position(0, 7));
+	assert.ok(prepared && prepared.length === 1, 'مفيش عنصر تسلسل نداء للدالة');
+	assert.equal(prepared[0].name, 'مساعدة', 'اسم العنصر غلط');
+
+	const incoming = await provider.provideCallHierarchyIncomingCalls(prepared[0]);
+	assert.equal(incoming.length, 1, 'عدد اللي بينادوا الدالة غلط');
+	assert.equal(incoming[0].item.name, 'رئيسية', 'اللي بينادي الدالة غلط');
+
+	const main = await provider.prepareCallHierarchy(library, new api.Position(3, 7));
+	const outgoing = await provider.provideCallHierarchyOutgoingCalls(main[0]);
+	assert.deepEqual(outgoing.map((call) => call.item.name), ['مساعدة'], 'اللي الدالة بتناديه غلط');
 });

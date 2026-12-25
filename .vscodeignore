@@ -1,5 +1,6 @@
 .vscode/**
 .vscode-test/**
+scripts/**
 test/**
 .github/**
 .gitignore
@@ -15,4 +16,6 @@ src/script/**
 src/style/**
 package-lock.json
 DEVELOPING.md
+AGENTS.md
+TODO.md
 app.defaults.json

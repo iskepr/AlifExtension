@@ -3,7 +3,7 @@
   "displayName": "ألف: لغة البرمجة العربية",
   "description": "دعم لغة ألف في VS Code: تلوين الشفرة، وشرح الكلمات عند المرور، وإكمال تلقائي، ومساعدة التوقيع، وتنسيق، وتشخيصات، ومقاطع كود، وثيم ليلي، وأيقونات ملفات، ومعاينة من اليمين لليسار.",
   "publisher": "skepr",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "license": "MIT",
   "icon": "imgs/icon.png",
   "homepage": "https://aliflang.org",
@@ -48,7 +48,8 @@
     "onCommand:alif.stopRun",
     "onCommand:alif.openSample",
     "onCommand:alif.formatDocument",
-    "onStartupFinished"
+    "onStartupFinished",
+    "onCommand:alif.newFile"
   ],
   "contributes": {
     "commands": [
@@ -74,6 +75,12 @@
         "command": "alif.openSample",
         "title": "افتح مثال",
         "category": "Alif"
+      },
+      {
+        "command": "alif.newFile",
+        "title": "أنشئ ملف ألف",
+        "category": "Alif",
+        "icon": "$(new-file)"
       }
     ],
     "keybindings": [
@@ -172,6 +179,11 @@
           "default": "alif",
           "scope": "machine-overridable",
           "markdownDescription": "مسار مفسّر الف. الافتراضي `alif` يعني إنه موجود في `PATH`. بيتستخدم في أمر \"تشغيل الملف\" على الديسكتوب بس."
+        },
+        "alif.inlayHints.parameterNames": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "يعرض اسم المعامل جنب القيمة في نداء الدوال المعرّفة في نفس الملف، عشان تعرف كل قيمة رايحة فين من غير ما ترجع للتعريف. اقفله لو التلميحات بتبهدل الكود."
         }
       }
     },
@@ -187,7 +199,8 @@
         "editor.fontFamily": "'MiSans Arabic', 'DejaVu Sans Mono', 'Noto Sans Mono', 'Liberation Mono', Consolas, 'Courier New', monospace",
         "editor.unicodeHighlight.ambiguousCharacters": false,
         "editor.unicodeHighlight.nonBasicASCII": false,
-        "editor.unicodeHighlight.invisibleCharacters": false
+        "editor.unicodeHighlight.invisibleCharacters": false,
+        "editor.formatOnType": true
       }
     }
   }

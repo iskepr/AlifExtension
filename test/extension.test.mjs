@@ -605,9 +605,19 @@ test('التعريف والمراجع بيمشوا على المشروع وال�
 	assert.ok(parentDefinition, 'المسار النسبي ..: مفيش تعريف');
 	assert.equal(parentDefinition.uri.fsPath, '/ws/وحدة_أ.alif', 'المسار النسبي ..: الملف غلط');
 
-	// مكتبة مدمجة: مش ملف، حتى لو فيه ملف بنفس الاسم في المشروع
+	// مكتبة مدمجة: مش ملف، والتعريف هو سطر الاستيراد نفسه مش الملف اللي بنفس الاسم
 	const builtin = fakeDocument(api, files['/ws/أ/مدمج.alif'], '/ws/أ/مدمج.alif');
-	assert.equal(await at(builtin, 1, 2), undefined, 'المكتبة المدمجة اتحلّت كملف');
+	const builtinDefinition = await at(builtin, 1, 2);
+	assert.ok(builtinDefinition, 'المكتبة المدمجة مش معرّفة');
+	assert.equal(builtinDefinition.uri.fsPath, '/ws/أ/مدمج.alif', 'المكتبة المدمجة اتحلّت كملف');
+	assert.equal(builtinDefinition.range.start.line, 0, 'تعريف المكتبة المدمجة مش على سطر الاستيراد');
+	const builtinReferences = await references.provideReferences(builtin, { line: 1, character: 2 });
+	assert.ok(
+		builtinReferences.some(
+			(location) => location.uri.fsPath === '/ws/أ/مدمج.alif' && location.range.start.line === 0
+		),
+		'مراجع المكتبة المدمجة مش فيها سطر الاستيراد'
+	);
 
 	// اسم مش متعرّف: فاضي مش خطأ
 	const local = fakeDocument(api, files['/ws/أ/محلي.alif'], '/ws/أ/محلي.alif');
@@ -797,4 +807,47 @@ test('deactivate بينضف من غير ما يرمي', () => {
 	const { extension, context } = activate();
 	assert.doesNotThrow(() => extension.deactivate());
 	assert.ok(context.subscriptions.length > 0, 'الإضافة مسجلتش أي حاجة في subscriptions');
+});
+
+test('الاستيراد اللي اتقسم على سطرين بيتقرا زي اللي في سطر واحد', async () => {
+	const files = {
+		'/ws/أ/حزمة.alif': 'دالة ترحيب():\n    اطبع("مرحبا")\n',
+		'/ws/ب/مقسم.alif': 'استورد\nأ.حزمة\nحزمة()\n',
+		'/ws/ب/مقسم_من.alif': 'من\nأ.حزمة\nاستورد\nترحيب\nترحيب()\n',
+		'/ws/ب/مدمج_مقسم.alif': 'استورد\nالوقت\nالوقت()\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const definition = providerOf(log, 'definition');
+	const references = providerOf(log, 'references');
+	const at = (document, line, character) => definition.provideDefinition(document, { line, character });
+
+	// استورد + اسم الحزمة في سطر تاني
+	const split = fakeDocument(api, files['/ws/ب/مقسم.alif'], '/ws/ب/مقسم.alif');
+	const splitDefinition = await at(split, 2, 1);
+	assert.ok(splitDefinition, 'الاستيراد المقسم على سطرين مش متحل');
+	assert.equal(splitDefinition.uri.fsPath, '/ws/أ/حزمة.alif', 'الاستيراد المقسم راح لملف غلط');
+
+	// من ... استورد ... كل واحد في سطر
+	const splitFrom = fakeDocument(api, files['/ws/ب/مقسم_من.alif'], '/ws/ب/مقسم_من.alif');
+	const splitFromDefinition = await at(splitFrom, 4, 1);
+	assert.ok(splitFromDefinition, 'الاستيراد المقسم بصيغة من ... استورد مش متحل');
+	assert.equal(splitFromDefinition.uri.fsPath, '/ws/أ/حزمة.alif', 'من ... استورد المقسم راح لملف غلط');
+	assert.equal(splitFromDefinition.range.start.line, 0, 'من ... استورد المقسم مش على سطر الدالة');
+
+	// مكتبة مدمجة على سطرين: Ctrl+click بيروح لسطر الاستيراد
+	const splitBuiltin = fakeDocument(api, files['/ws/ب/مدمج_مقسم.alif'], '/ws/ب/مدمج_مقسم.alif');
+	const splitBuiltinDefinition = await at(splitBuiltin, 2, 2);
+	assert.ok(splitBuiltinDefinition, 'المكتبة المدمجة على سطرين مش معرّفة');
+	assert.equal(splitBuiltinDefinition.uri.fsPath, '/ws/ب/مدمج_مقسم.alif', 'تعريف المكتبة المدمجة راح لملف تاني');
+	assert.equal(splitBuiltinDefinition.range.start.line, 1, 'تعريف المكتبة المدمجة مش على سطر اسم الحزمة');
+	assert.equal(splitBuiltinDefinition.range.start.character, 0, 'بداية تعريف المكتبة المدمجة غلط');
+
+	const splitBuiltinReferences = await references.provideReferences(splitBuiltin, { line: 2, character: 2 });
+	assert.ok(
+		splitBuiltinReferences.some(
+			(location) => location.uri.fsPath === '/ws/ب/مدمج_مقسم.alif' && location.range.start.line === 1
+		),
+		'مراجع المكتبة المدمجة مش فيها سطر الاستيراد'
+	);
 });

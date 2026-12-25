@@ -6,6 +6,13 @@
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-25
+
+### أُصلح
+
+- الضغط بـ`Ctrl+click` على اسم مكتبة مدمجة زي `الوقت` بقى ينقل لسطر الاستيراد نفسه. قبل كده كان مبيحصلش حاجة، لأن المكتبات المدمجة مش ملفات ومفيهاش تعريف على القرص. ونفس الحاجة في `Shift+F12`: سطر الاستيراد بقى ظاهر في المراجع.
+- الاستيراد اللي اتقسم على سطرين بقى بيتقرا صح: `استورد` في سطر واسم الحزمة في السطر اللي بعده، وكذلك `من ... استورد ...` لو اتقسم على سطور. القراءة بقت بالكلمات بدل ما تكون بسطر واحد.
+
 ## [0.8.0] - 2026-12-25
 
 ### أُضيف
@@ -77,6 +84,7 @@
 
 - نسخة الويب من إضافة الديسكتوب: ملف CommonJS واحد، و`editor.rtlAutoDetect` بدل حقن CSS، ومن غير `child_process`.
 
-[Unreleased]: https://github.com/iskepr/AlifExtension/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/iskepr/AlifExtension/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/iskepr/AlifExtension/releases/tag/v0.8.1
 [0.8.0]: https://github.com/iskepr/AlifExtension/releases/tag/v0.8.0
 [0.7.0]: https://github.com/iskepr/AlifExtension/releases/tag/aliflang-v0.7.0

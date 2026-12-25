@@ -810,22 +810,53 @@ function refreshDocument(document) {
 	});
 }
 
-// استيرادات الملف: `استورد حزمة [ك اسم]` و`من حزمة استورد اسم [ك اسم]`
+// استيرادات الملف: `استورد حزمة [ك اسم]` و`من حزمة استورد اسم [ك اسم]`.
+// القراءة بالكلمات مش بالسطور، فالاستيراد اللي اتقسم على سطرين بيتقرا عادي.
 function parseImports(text) {
 	const imports = [];
-	for (const raw of String(text).split(/\r?\n/)) {
-		const line = maskCode(raw).trim();
-		if (!line) {
+	const source = String(text);
+	const masked = source
+		.split(/\r?\n/)
+		.map((line) => maskCode(line))
+		.join('\n');
+	const tokens = [];
+	const tokenPattern = /\S+/g;
+	let found;
+	while ((found = tokenPattern.exec(masked)) !== null) {
+		tokens.push({ text: found[0], index: found.index });
+	}
+	const usable = (token) =>
+		!!token && !/^(استورد|من|ك)$/.test(token.text) && !/[#"']/.test(token.text);
+	const positionOf = (index) => {
+		const before = source.slice(0, index);
+		const lines = before.split('\n');
+		return { line: lines.length - 1, character: lines[lines.length - 1].length };
+	};
+
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i].text;
+		if (token === 'استورد') {
+			const spec = tokens[i + 1];
+			if (!usable(spec)) {
+				continue;
+			}
+			const alias = tokens[i + 2] && tokens[i + 2].text === 'ك' && tokens[i + 3] && usable(tokens[i + 3])
+				? tokens[i + 3].text
+				: null;
+			imports.push({ kind: 'import', spec: spec.text, alias, at: positionOf(spec.index) });
 			continue;
 		}
-		let match = /^استورد\s+([^\s#]+)(?:\s+ك\s+([^\s#]+))?$/.exec(line);
-		if (match) {
-			imports.push({ kind: 'import', spec: match[1], alias: match[2] || null });
-			continue;
-		}
-		match = /^من\s+([^\s#]+)\s+استورد\s+(\*|[^\s#]+)(?:\s+ك\s+([^\s#]+))?$/.exec(line);
-		if (match) {
-			imports.push({ kind: 'from', spec: match[1], name: match[2], alias: match[3] || null });
+		if (token === 'من') {
+			const spec = tokens[i + 1];
+			const keyword = tokens[i + 2];
+			const name = tokens[i + 3];
+			if (!usable(spec) || !keyword || keyword.text !== 'استورد' || !usable(name)) {
+				continue;
+			}
+			const alias = tokens[i + 4] && tokens[i + 4].text === 'ك' && tokens[i + 5] && usable(tokens[i + 5])
+				? tokens[i + 5].text
+				: null;
+			imports.push({ kind: 'from', spec: spec.text, name: name.text, alias, at: positionOf(name.index) });
 		}
 	}
 	return imports;
@@ -939,6 +970,10 @@ async function importedTarget(document, word) {
 		if (importedLocalName(entry) !== word) {
 			continue;
 		}
+		// مكتبة مدمجة: مفيش ملف، فالتعريف هو سطر الاستيراد نفسه
+		if (isBuiltinModule(entry.spec)) {
+			return { builtin: true, spec: entry.spec, at: entry.at || { line: 0, character: 0 } };
+		}
 		const uri =
 			entry.kind === 'from'
 				? await resolveCached(document.uri, entry.spec, entry.name)
@@ -952,8 +987,19 @@ async function importedTarget(document, word) {
 	return null;
 }
 
+function importLocation(document, spec, at) {
+	const start = at || { line: 0, character: 0 };
+	return new vscode.Location(
+		document.uri,
+		new vscode.Range(start.line, start.character, start.line, start.character + String(spec).length)
+	);
+}
+
 function projectDefinition(document, word, imported) {
 	if (imported) {
+		if (imported.builtin) {
+			return importLocation(document, imported.spec, imported.at);
+		}
 		const entry = projectIndex.symbols.get(imported.name);
 		const target = imported.uri.toString();
 		if (entry) {
@@ -1082,6 +1128,17 @@ function registerDefinitionProvider() {
 	});
 }
 
+// موقع سطر الاستيراد لو الكلمة جاية من مكتبة مدمجة
+function builtinImportLocation(document, word) {
+	for (const entry of importsFor(document)) {
+		if (importedLocalName(entry) !== word || !isBuiltinModule(entry.spec)) {
+			continue;
+		}
+		return importLocation(document, entry.spec, entry.at);
+	}
+	return null;
+}
+
 function registerReferenceProvider() {
 	return vscode.languages.registerReferenceProvider('alif', {
 		async provideReferences(document, position) {
@@ -1093,7 +1150,20 @@ function registerReferenceProvider() {
 			try {
 				await ensureProjectIndex();
 				refreshDocument(document);
-				return projectReferences(word);
+				const locations = projectReferences(word);
+				const builtin = builtinImportLocation(document, word);
+				if (builtin) {
+					const known = locations.some(
+						(location) =>
+							location.uri.toString() === builtin.uri.toString() &&
+							location.range.start.line === builtin.range.start.line &&
+							location.range.start.character === builtin.range.start.character
+					);
+					if (!known) {
+						locations.push(builtin);
+					}
+				}
+				return locations;
 			} catch (error) {
 				// الفهرس مش متاح: مفيش مراجع
 				return [];

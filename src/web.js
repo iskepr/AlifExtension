@@ -380,6 +380,7 @@ const LOCAL_SCORE = 900;
 const FILE_SCORE = 700;
 const KEYWORD_SCORE = 500;
 const WORD_SCORE = 400;
+const PROJECT_SCORE = 200;
 // سقف مساهمة عدد الاستخدامات، عشان اسم مستخدم 500 مرة ما يغلبش الأقرب نطاقًا
 const USAGE_CAP = 90;
 
@@ -443,6 +444,17 @@ function enclosingScope(lines, line) {
 }
 
 // عدد استخدامات الاسم في المشروع من الفهرس المقلوب، من غير أي مسح للمشروع
+// نوع الاقتراح من نوع الرمز في الفهرس
+function completionKindOf(kind) {
+	if (kind === vscode.SymbolKind.Function) {
+		return vscode.CompletionItemKind.Function;
+	}
+	if (kind === vscode.SymbolKind.Class) {
+		return vscode.CompletionItemKind.Class;
+	}
+	return vscode.CompletionItemKind.Variable;
+}
+
 function projectUsageOf(name) {
 	const entry = projectIndex.symbols.get(name);
 	if (!entry) {
@@ -454,6 +466,8 @@ function projectUsageOf(name) {
 function registerWordCompletion() {
 	return vscode.languages.registerCompletionItemProvider('alif', {
 		provideCompletionItems(document, position) {
+			// الفهرس بيتبني في الخلفية، فالإكمال ما بيستناش قراءة ملفات المشروع
+			ensureProjectIndex().catch(() => {});
 			const { words, variables } = documentWords(document);
 			const lines = document.getText().split(/\r?\n/);
 			const definitions = documentDefinitions(lines);
@@ -480,6 +494,22 @@ function registerWordCompletion() {
 				item.documentation = new vscode.MarkdownString(DOCS[keyword]);
 				item.detail = keywordSummary(keyword);
 				ranked.push({ item, score: KEYWORD_SCORE + projectUsageOf(keyword) });
+			}
+			// أسماء الدوال والأصناف من كل ملفات المشروع، من الفهرس المقلوب
+			const seen = new Set(words);
+			for (const [name, entry] of projectIndex.symbols) {
+				if (!entry.definitions.length || seen.has(name)) {
+					continue;
+				}
+				if (Object.prototype.hasOwnProperty.call(DOCS, name)) {
+					continue;
+				}
+				const item = new vscode.CompletionItem(name, completionKindOf(entry.kind));
+				const spec = importSpecFor(document.uri, entry.definitions[0].uri);
+				if (spec) {
+					item.detail = 'من ' + spec;
+				}
+				ranked.push({ item, score: PROJECT_SCORE + projectUsageOf(name) });
 			}
 			ranked.sort((a, b) => {
 				if (b.score !== a.score) {

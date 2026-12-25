@@ -1719,3 +1719,22 @@ test('رموز مساحة العمل بتشوف تعديل ملف مفتوح ل�
 	assert.ok(names.includes('جديدة'), 'تعديل الملف المفتوح مش ظاهر في رموز مساحة العمل');
 	assert.ok(!names.includes('قديمة'), 'الاسم القديم لسه ظاهر بعد التعديل');
 });
+
+test('الإكمال بيجيب أسماء الدوال والأصناف من ملفات المشروع', async () => {
+	const files = { '/ws/أ/مساعدة.alif': 'دالة رسم_شكل (س)\n    ارجع س\n\nصنف شكل\n    العمر = 1\n' };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	await providerOf(log, 'workspaceSymbol').provideWorkspaceSymbols('');
+
+	const document = fakeDocument(api, 'قيمتي = 1\n', '/ws/برنامج.alif');
+	const items = providerOf(log, 'completion').provideCompletionItems(document, new api.Position(1, 0));
+	const byLabel = (label) => items.find((item) => String(item.label) === label);
+	const labels = items.map((item) => String(item.label));
+
+	assert.ok(byLabel('رسم_شكل'), 'اسم الدالة من ملف تاني مش في الإكمال');
+	assert.equal(byLabel('رسم_شكل').kind, api.CompletionItemKind.Function, 'نوع اقتراح الدالة غلط');
+	assert.match(String(byLabel('رسم_شكل').detail), /أ\.مساعدة/, 'الاقتراح مش بيقول الاسم جاي من فين');
+	assert.ok(byLabel('شكل'), 'اسم الصنف من ملف تاني مش في الإكمال');
+	assert.equal(byLabel('شكل').kind, api.CompletionItemKind.Class, 'نوع اقتراح الصنف غلط');
+	assert.ok(labels.indexOf('قيمتي') < labels.indexOf('رسم_شكل'), 'اسم الملف مش قبل اسم المشروع');
+});

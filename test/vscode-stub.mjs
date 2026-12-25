@@ -108,8 +108,13 @@ export function createVscode() {
 					text: '',
 					tooltip: '',
 					command: undefined,
-					show: () => {},
-					hide: () => {},
+					visible: false,
+					show: function () {
+						this.visible = true;
+					},
+					hide: function () {
+						this.visible = false;
+					},
 					dispose: () => {},
 					alignment: args[0],
 					priority: args[1],

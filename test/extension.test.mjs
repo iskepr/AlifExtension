@@ -1291,6 +1291,34 @@ test('خط الأساس: المقاطع 46، وكل مقطع له prefix وbody 
 	}
 });
 
+test('عدّاد المشاكل في شريط الحالة: بيعدّ التحذيرات ويختفي على ملف نضيف', () => {
+	const { log, api } = activate();
+	const problems = log.statusBar[1];
+	assert.ok(problems, 'مفيش عنصر شريط حالة لعدّاد المشاكل');
+
+	const documentWithWarning = {
+		languageId: 'alif',
+		lineCount: 1,
+		uri: { scheme: 'file', fsPath: '/tmp/مشاكل.alif', toString: () => 'file:///tmp/مشاكل.alif' },
+		getText: () => 'استورد وقت',
+	};
+	api.window.activeTextEditor = { document: documentWithWarning };
+	log.handlers.onDidOpen(documentWithWarning);
+	assert.match(problems.text, /^\$\(warning\) \d+$/, 'العدّاد مش بيعرض عدد التحذيرات');
+	assert.ok(problems.visible, 'العدّاد مخفي مع إن فيه تحذير');
+	assert.match(problems.tooltip, /تحذير/, 'تلميح العدّاد مش بيشرح العدد');
+
+	const cleanDocument = {
+		languageId: 'alif',
+		lineCount: 1,
+		uri: { scheme: 'file', fsPath: '/tmp/نضيف.alif', toString: () => 'file:///tmp/نضيف.alif' },
+		getText: () => 'اطبع("تم")',
+	};
+	api.window.activeTextEditor = { document: cleanDocument };
+	log.handlers.onDidOpen(cleanDocument);
+	assert.equal(problems.visible, false, 'العدّاد فضل ظاهر على ملف مفيهوش مشاكل');
+});
+
 test('طي البلوكات: الدالة والصنف والشرط والتعليقات المتتالية', () => {
 	const { log, api } = activate();
 	const text = [

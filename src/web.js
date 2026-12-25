@@ -2518,9 +2518,14 @@ function registerDiagnostics(context) {
 		}
 		if (document.lineCount > 20000) {
 			collection.delete(document.uri);
+			problemCounts.delete(document.uri.toString());
+			renderProblems();
 			return;
 		}
-		collection.set(document.uri, computeDiagnostics(document));
+		const found = computeDiagnostics(document);
+		collection.set(document.uri, found);
+		problemCounts.set(document.uri.toString(), countsOf(found));
+		renderProblems();
 	};
 	// مستنية 250 مللي بعد آخر تعديل، عشان الكتابة السريعة ما تعملش حساب لكل حرف
 	const schedule = (document) => {
@@ -2547,7 +2552,11 @@ function registerDiagnostics(context) {
 		}),
 		vscode.workspace.onDidChangeTextDocument((event) => schedule(event.document)),
 		vscode.workspace.onDidOpenTextDocument((document) => run(document)),
-		vscode.workspace.onDidCloseTextDocument((document) => collection.delete(document.uri))
+		vscode.workspace.onDidCloseTextDocument((document) => {
+			collection.delete(document.uri);
+			problemCounts.delete(document.uri.toString());
+			renderProblems();
+		})
 	);
 
 	if (vscode.window.activeTextEditor) {
@@ -3117,6 +3126,7 @@ function registerSampleCommand() {
 const VERSION_PROBE_TIMEOUT_MS = 4000;
 const alifVersion = { known: false, version: null, command: null, source: null };
 let statusItem = null;
+let problemsItem = null;
 
 function localVersionInfo() {
 	let spawnSync = null;
@@ -3196,6 +3206,49 @@ function statusTooltip() {
 	return '';
 }
 
+// عدّاد المشاكل: عدد الأخطاء والتحذيرات في الملف المفتوح
+const problemCounts = new Map();
+
+function countsOf(diagnostics) {
+	let errors = 0;
+	let warnings = 0;
+	const severity = vscode.DiagnosticSeverity || { Error: 0, Warning: 1 };
+	for (const diagnostic of diagnostics) {
+		if (diagnostic.severity === severity.Error) {
+			errors++;
+		} else if (diagnostic.severity === severity.Warning) {
+			warnings++;
+		}
+	}
+	return { errors, warnings };
+}
+
+function renderProblems() {
+	if (!problemsItem) {
+		return;
+	}
+	const editor = vscode.window.activeTextEditor;
+	if (!editor || editor.document.languageId !== 'alif') {
+		problemsItem.hide();
+		return;
+	}
+	const counts = problemCounts.get(editor.document.uri.toString());
+	if (!counts || (!counts.errors && !counts.warnings)) {
+		problemsItem.hide();
+		return;
+	}
+	const parts = [];
+	if (counts.errors) {
+		parts.push('$(error) ' + counts.errors);
+	}
+	if (counts.warnings) {
+		parts.push('$(warning) ' + counts.warnings);
+	}
+	problemsItem.text = parts.join(' ');
+	problemsItem.tooltip = 'أخطاء وتحذيرات في الملف المفتوح: ' + counts.errors + ' خطأ، ' + counts.warnings + ' تحذير';
+	problemsItem.show();
+}
+
 function renderStatusBar() {
 	if (!statusItem) {
 		return;
@@ -3214,10 +3267,16 @@ function renderStatusBar() {
 function registerStatusBar(context) {
 	statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
 	context.subscriptions.push(statusItem);
+	problemsItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
+	context.subscriptions.push(problemsItem);
 	refreshAlifVersion();
 	renderStatusBar();
+	renderProblems();
 	context.subscriptions.push(
-		vscode.window.onDidChangeActiveTextEditor(() => renderStatusBar()),
+		vscode.window.onDidChangeActiveTextEditor(() => {
+			renderStatusBar();
+			renderProblems();
+		}),
 		vscode.workspace.onDidChangeConfiguration((event) => {
 			if (event.affectsConfiguration('alif.interpreterPath')) {
 				clearBuiltinLibraryCache();

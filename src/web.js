@@ -1765,9 +1765,179 @@ function indentOf(line) {
 	return line.length - line.replace(/^[ \t]+/, '').length;
 }
 
+const IDENTIFIER_PATTERN = /[\u0600-\u06FFa-zA-Z0-9_]+/g;
+
+function identifiersOf(line) {
+	return line.match(IDENTIFIER_PATTERN) || [];
+}
+
+// يقسّم قايمة معاملات على الفاصلة العادية أو العربية، والأقواس اللي جوه بتتحسب مع بعضها
+function splitParameters(text) {
+	const parts = [];
+	let depth = 0;
+	let current = '';
+	for (const ch of text) {
+		if (ch === '(' || ch === '[' || ch === '{') {
+			depth++;
+		} else if (ch === ')' || ch === ']' || ch === '}') {
+			depth--;
+		}
+		if (depth === 0 && (ch === ',' || ch === '،')) {
+			parts.push(current);
+			current = '';
+			continue;
+		}
+		current += ch;
+	}
+	parts.push(current);
+	return parts.map((part) => part.trim()).filter(Boolean);
+}
+
+// اللي جوه الأقواس بداية من openIndex، أو null لو القوس مش مقفول على نفس السطر
+function argumentsInside(line, openIndex) {
+	let depth = 0;
+	for (let i = openIndex; i < line.length; i++) {
+		if (line[i] === '(') {
+			depth++;
+		} else if (line[i] === ')') {
+			depth--;
+			if (depth === 0) {
+				return line.slice(openIndex + 1, i);
+			}
+		}
+	}
+	return null;
+}
+
+function diagnosticAt(line, start, end, message) {
+	return new vscode.Diagnostic(new vscode.Range(line, start, line, end), message, vscode.DiagnosticSeverity.Warning);
+}
+
+// تزحزح فيه مسافات وتابات مع بعض: بيخبّط البلوكات لأن العرض بيتغير من محرر لمحرر
+function mixedIndentDiagnostics(lines) {
+	const diagnostics = [];
+	for (let i = 0; i < lines.length; i++) {
+		if (lines[i].trim() === '') {
+			continue;
+		}
+		const lead = lines[i].slice(0, indentOf(lines[i]));
+		if (lead.includes(' ') && lead.includes('\t')) {
+			diagnostics.push(diagnosticAt(i, 0, lead.length, 'التزحزح فيه مسافات وتابات مع بعض، وده بيلخبط بلوكات الكود'));
+		}
+	}
+	return diagnostics;
+}
+
+// استيراد الاسم المحلي بتاعه مش ظاهر في أي سطر تاني في الملف
+function unusedImportDiagnostics(text, lines, code) {
+	const imports = parseImports(text);
+	if (!imports.length) {
+		return [];
+	}
+	const localOf = new Map();
+	for (const entry of imports) {
+		const name = importedLocalName(entry);
+		if (name) {
+			localOf.set(name, entry);
+		}
+	}
+	const used = new Set();
+	for (let i = 0; i < code.length; i++) {
+		for (const token of identifiersOf(code[i])) {
+			const entry = localOf.get(token);
+			if (entry && entry.at.line !== i) {
+				used.add(token);
+			}
+		}
+	}
+	const diagnostics = [];
+	for (const [name, entry] of localOf) {
+		if (used.has(name)) {
+			continue;
+		}
+		const line = entry.at.line;
+		diagnostics.push(diagnosticAt(line, 0, (lines[line] || '').length, `الاستيراد "${name}" مش مستخدم في الملف`));
+	}
+	return diagnostics;
+}
+
+// نفس الاسم متعرّف مرتين في نفس النطاق (نفس التزحزح)
+function duplicateDefinitionDiagnostics(lines, code) {
+	const diagnostics = [];
+	const seen = new Map();
+	for (let i = 0; i < code.length; i++) {
+		const match = /^(?:دالة|صنف)\s+([\u0600-\u06FFa-zA-Z0-9_]+)/.exec(leadingTrim(code[i]));
+		if (!match) {
+			continue;
+		}
+		const key = `${indentOf(lines[i])}:${match[1]}`;
+		const first = seen.get(key);
+		if (first === undefined) {
+			seen.set(key, i);
+			continue;
+		}
+		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${match[1]}" متعرّف قبل كده في نفس النطاق (سطر ${first + 1})`));
+	}
+	return diagnostics;
+}
+
+// نداء بعدد معاملات بره المدى اللي التعريف بيسمح بيه (المعامل اللي له قيمة افتراضية اختياري)
+function argumentCountDiagnostics(lines, code) {
+	const functions = new Map();
+	for (let i = 0; i < code.length; i++) {
+		const match = /^دالة\s+([\u0600-\u06FFa-zA-Z0-9_]+)\s*\(/.exec(leadingTrim(code[i]));
+		if (!match) {
+			continue;
+		}
+		const openIndex = code[i].indexOf('(', indentOf(lines[i]) + match[0].length - 1);
+		const inside = openIndex === -1 ? null : argumentsInside(code[i], openIndex);
+		if (inside === null) {
+			continue;
+		}
+		const params = splitParameters(inside);
+		const optional = params.filter((param) => param.includes('=')).length;
+		functions.set(match[1], { min: params.length - optional, max: params.length, line: i });
+	}
+	const diagnostics = [];
+	if (!functions.size) {
+		return diagnostics;
+	}
+	for (let i = 0; i < code.length; i++) {
+		if (!code[i].includes('(') || /^(?:دالة|صنف)\s/.test(leadingTrim(lines[i]))) {
+			continue;
+		}
+		const callPattern = /([\u0600-\u06FFa-zA-Z0-9_]+)\s*\(/g;
+		let found;
+		while ((found = callPattern.exec(code[i])) !== null) {
+			const definition = functions.get(found[1]);
+			if (!definition || definition.line === i) {
+				continue;
+			}
+			const inside = argumentsInside(code[i], found.index + found[0].length - 1);
+			if (inside === null) {
+				continue;
+			}
+			const count = splitParameters(inside).length;
+			if (count >= definition.min && count <= definition.max) {
+				continue;
+			}
+			const expected = definition.min === definition.max ? `${definition.min}` : `${definition.min}–${definition.max}`;
+			diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${found[1]}" بتاخد ${expected} معامل، والنداء هنا بـ${count}`));
+		}
+	}
+	return diagnostics;
+}
+
+// trimStart محتاجة Chrome 66، وأقل نسخة معلنة 58، فبنستخدم تعبير نمطي بدالها
+function leadingTrim(text) {
+	return String(text).replace(/^[ \t]+/, '');
+}
+
 function computeDiagnostics(document) {
 	const diagnostics = [];
-	const lines = document.getText().split(/\r?\n/);
+	const text = document.getText();
+	const lines = text.split(/\r?\n/);
+	const code = lines.map((line) => maskCode(line));
 
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
@@ -1800,6 +1970,11 @@ function computeDiagnostics(document) {
 			);
 		}
 	}
+
+	diagnostics.push(...mixedIndentDiagnostics(lines));
+	diagnostics.push(...unusedImportDiagnostics(text, lines, code));
+	diagnostics.push(...duplicateDefinitionDiagnostics(lines, code));
+	diagnostics.push(...argumentCountDiagnostics(lines, code));
 	return diagnostics;
 }
 

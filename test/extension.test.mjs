@@ -377,6 +377,73 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	const lastSet = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
 	assert.equal(lastSet.items.length, 1, 'فاتحة بلوك بنقطتين مش متعرّفة عليها التشخيصات');
 
+	// التشخيصات الأوسع: استيراد مش مستخدم، تعريف مكرر، تزحزح مختلط، ونداء بعدد معاملات غلط
+	const problemLines = [
+		'استورد وقت',
+		'',
+		'دالة أهلا (اسم)',
+		'\tاطبع(اسم)',
+		'',
+		'دالة أهلا (اسم)',
+		'\tاطبع(اسم)',
+		'',
+		'دالة تانيه (س، ص)',
+		'\tاطبع(س)',
+		'',
+		' \tاطبع("س")',
+		'تانيه(س)',
+	];
+	const problems = {
+		languageId: 'alif',
+		lineCount: problemLines.length,
+		uri: { scheme: 'file', fsPath: '/tmp/problems.alif', toString: () => 'file:///tmp/problems.alif' },
+		getText: () => problemLines.join('\n'),
+	};
+	log.handlers.onDidOpen(problems);
+	const problemSet = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+	const problemMessages = problemSet.items.map((item) => item.message);
+	assert.equal(problemMessages.length, 4, 'عدد التشخيصات الأوسع مش متوقع: ' + problemMessages.join(' | '));
+	assert.ok(
+		problemMessages.some((message) => message.includes('"وقت"') && message.includes('مش مستخدم')),
+		'الاستيراد غير المستخدم مش متبلّغ عنه'
+	);
+	assert.ok(
+		problemMessages.some((message) => message.includes('"أهلا"') && message.includes('سطر 3')),
+		'التعريف المكرر مش متبلّغ عنه'
+	);
+	assert.ok(
+		problemMessages.some((message) => message.includes('مسافات وتابات')),
+		'التزحزح المختلط مش متبلّغ عنه'
+	);
+	assert.ok(
+		problemMessages.some((message) => message.includes('"تانيه"') && message.includes('بـ1')),
+		'عدد المعاملات الغلط مش متبلّغ عنه'
+	);
+
+	// المعامل اللي له قيمة افتراضية اختياري، والاستيراد المستخدم مبيتبلّغش عنه
+	const healthyLines = [
+		'استورد وقت',
+		'',
+		'دالة رسم (س، عرض = 10)',
+		'\tاطبع(س، عرض)',
+		'',
+		'رسم(س)',
+		'وقت.انتظر(1)',
+	];
+	const healthy = {
+		languageId: 'alif',
+		lineCount: healthyLines.length,
+		uri: { scheme: 'file', fsPath: '/tmp/healthy.alif', toString: () => 'file:///tmp/healthy.alif' },
+		getText: () => healthyLines.join('\n'),
+	};
+	log.handlers.onDidOpen(healthy);
+	const healthySet = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+	assert.equal(
+		healthySet.items.length,
+		0,
+		'تشخيصات غلط على كود سليم: ' + healthySet.items.map((item) => item.message).join(' | ')
+	);
+
 	// اقتباس المسار حسب الشل: pwsh بيضاعف العلامة المفردة، cmd بيضاعف المزدوجة، وPOSIX بيلفّ ويكسّر
 	const tricky = {
 		document: {

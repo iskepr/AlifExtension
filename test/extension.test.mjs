@@ -19,20 +19,21 @@ const contributes = pkg.contributes || {};
 
 const SOURCE = read('src', 'web.js');
 
-function loadExtension(vscodeApi) {
+function loadExtension(vscodeApi, extraModules = {}) {
 	const factory = new Function('module', 'exports', 'require', SOURCE);
 	const mod = { exports: {} };
 	const fakeRequire = (id) => {
 		if (id === 'vscode') return vscodeApi;
+		if (extraModules[id]) return extraModules[id];
 		throw new Error("Cannot load module '" + id + "'");
 	};
 	factory(mod, mod.exports, fakeRequire);
 	return mod.exports;
 }
 
-function activate() {
+function activate(extraModules = {}) {
 	const { api, log } = createVscode();
-	const extension = loadExtension(api);
+	const extension = loadExtension(api, extraModules);
 	const context = {
 		subscriptions: [],
 		extensionUri: api.Uri.file(EXT_DIR),
@@ -44,7 +45,7 @@ function activate() {
 		extensionMode: 3,
 	};
 	extension.activate(context);
-	return { extension, context, log };
+	return { extension, context, log, api };
 }
 
 test('المانيفست فيه الحقول اللي المتاجر بتطلبها', () => {
@@ -136,6 +137,68 @@ test('الإضافة بتسجّل الـproviders واللغة اللي الما
 	assert.ok(log.diagnostics.length >= 1, 'مفيش diagnostic collection');
 	assert.equal(log.diagnostics[0].name, languageId, 'اسم التشخيصات مش اسم اللغة');
 	assert.ok(log.statusBar.length >= 1, 'مفيش شريط حالة');
+
+	// البديل لازم يغطي كل API الإضافة بتستخدمها، وإلا التستات بتنجح على دوال فاضية
+	assert.deepEqual(log.unknown, [], 'الإضافة بتستخدم API مش موجود في البديل: ' + log.unknown.join(', '));
+});
+
+test('تشغيل الملف بيمشي على المسار الصح، والمثال اللي بيفتحه صالح', async () => {
+	const fakeChild = { spawnSync: () => ({ error: null }) };
+	const { log, api } = activate({ child_process: fakeChild });
+	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
+
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/my "file".alif', toString: () => 'file:///tmp/my%20file.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اطبع("مرحبا")',
+			save: async () => true,
+		},
+	};
+
+	// ديسكتوب: مفسّر محلي في تيرمنال، والمسار مقتبس صح
+	api.env.uiKind = api.UIKind.Desktop;
+	await command('alif.runCode')();
+	assert.equal(log.terminals.length, 1, 'التشغيل على الديسكتوب مفتحش تيرمنال');
+	assert.deepEqual(log.terminals[0].sent, ["'alif' '/tmp/my \"file\".alif'"], 'أمر التشغيل مش مقتبس صح');
+
+	// تيرمنال المستخدم قفله: لازم يتفتح واحد جديد بدل ما نستخدم اللي اتقفل
+	api.window.terminals[0].dispose();
+	await command('alif.runCode')();
+	assert.equal(log.terminals.length, 2, 'التيرمنال المتقفل اتعاد استخدامه');
+
+	// مجلد مش موثوق: مفيش تشغيل خالص
+	api.workspace.isTrusted = false;
+	await command('alif.runCode')();
+	assert.equal(log.terminals.length, 2, 'الإضافة شغّلت كود في مجلد مش موثوق');
+	api.workspace.isTrusted = true;
+
+	// متصفح: مفيش تيرمنال، والناتج في لوحة "الف"
+	api.env.uiKind = api.UIKind.Web;
+	const realWebSocket = globalThis.WebSocket;
+	delete globalThis.WebSocket;
+	try {
+		await command('alif.runCode')();
+	} finally {
+		globalThis.WebSocket = realWebSocket;
+	}
+	assert.equal(log.terminals.length, 2, 'مسار المتصفح فتح تيرمنال');
+	assert.equal(log.outputs.length, 1, 'مسار المتصفح مفتحش لوحة المخرجات');
+	assert.match(log.outputs[0].name, /الف/);
+
+	// المثال اللي بيتم فتحه هو نفس البرنامج اللي في src/web.js
+	await command('alif.openSample')();
+	const sample = log.opened[log.opened.length - 1];
+	assert.equal(sample.language, 'alif');
+	assert.match(sample.content, /^دالة مرحبا\(اسم\):$/m, 'المثال فيه دالة بلا نقطتين');
+	assert.match(sample.content, /^    اطبع\(/m, 'المثال مش متزحزح جوه الدالة');
+	assert.match(
+		sample.content,
+		/اطبع\("const total = 1 \+ 2;"\)/,
+		'السطر الإنجليزي لازم يكون جوه نص، مش سطر لغة'
+	);
 });
 
 test('كل أمر في menus وkeybindings وactivationEvents معلن', () => {

@@ -14,7 +14,7 @@ Alif (الف) is an Arabic-first programming language. This extension adds edito
 | الشرح عند المرور | وصف لكل كلمة مفتاحية ودالة مدمجة مع مثال، دون تشغيل أي شيء |
 | مساعدة التوقيع | تعرض معاملات الدالة أثناء كتابة الأقواس |
 | التنسيق | يحذف المسافات الزائدة ويضغط الأسطر الفارغة، ويعمل عند الحفظ |
-| التشخيصات | ينبّه عند وجود سطر داخل كتلة دون إزاحة صحيحة |
+| التشخيصات | ينبّه لو أول سطر بعد فاتحة كتلة («دالة»، «اذا»، «لاجل»…) مش متزحزح جوّه الكتلة |
 | مقاطع الكود | 36 مقطعًا: دوال وشروط وحلقات وأصناف و«حاول» و«خلل» ونصوص منسقة |
 | الثيم والأيقونات | ثيم الف الليلي وأيقونة لملفات `.alif` |
 | معاينة من اليمين إلى اليسار | لوحة جانبية تعرض كل سطر باتجاهه الصحيح |
@@ -22,7 +22,7 @@ Alif (الف) is an Arabic-first programming language. This extension adds edito
 
 ## الاستخدام
 
-1. ثبّت الإضافة.
+1. ثبّت الإضافة: من صفحة الإضافة على السوق أو Open VSX، أو من ملف `.vsix` بأمر `code --install-extension aliflang-<version>.vsix`.
 2. افتح أي ملف `.alif`، أو نفّذ `الف: افتح مثال` من لوحة الأوامر.
 3. يفتح `Alt+Shift+P` معاينة من اليمين إلى اليسار بجانب الملف.
 4. يشغّل `Alt+Shift+R` الملف: في المتصفح عبر سيرفر التشغيل، وعلى الديسكتوب عبر مفسّر الف المحلي، ويجب أن يكون المفسّر مثبتًا أو أن يُحدَّد مساره في `alif.interpreterPath`.
@@ -56,8 +56,9 @@ Alif (الف) is an Arabic-first programming language. This extension adds edito
 ## الوثائق
 
 - اللغة: [aliflang.org](https://aliflang.org)
-- الكود المصدري: [instinct-skepr/alif-vscode-web](https://github.com/instinct-skepr/alif-vscode-web/tree/main/extensions/alif)
-- المشاكل والاقتراحات: [issues](https://github.com/instinct-skepr/alif-vscode-web/issues)
+- الكود المصدري: [iskepr/AlifExtension](https://github.com/iskepr/AlifExtension)
+- دليل التطوير والاختبارات: [DEVELOPING.md](DEVELOPING.md)
+- المشاكل والاقتراحات: [issues](https://github.com/iskepr/AlifExtension/issues)
 
 ## الترخيص
 

@@ -9,11 +9,11 @@
   "homepage": "https://aliflang.org",
   "repository": {
     "type": "git",
-    "url": "https://github.com/instinct-skepr/alif-vscode-web.git",
-    "directory": "extensions/alif"
+    "url": "https://github.com/iskepr/AlifExtension.git",
+    "directory": "."
   },
   "bugs": {
-    "url": "https://github.com/instinct-skepr/alif-vscode-web/issues"
+    "url": "https://github.com/iskepr/AlifExtension/issues"
   },
   "main": "./src/web.js",
   "browser": "./src/web.js",
@@ -40,7 +40,8 @@
   "capabilities": {
     "virtualWorkspaces": true,
     "untrustedWorkspaces": {
-      "supported": true
+      "supported": "limited",
+      "description": "كل حاجة بتشتغل ما عدا تشغيل الكود في مجلد مش موثوق: أمر \"تشغيل الملف\" بيقف لحد ما توثّق المجلد."
     }
   },
   "activationEvents": [

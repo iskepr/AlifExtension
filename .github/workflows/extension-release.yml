@@ -11,7 +11,7 @@ name: Alif Extension Release
 
 on:
   push:
-    branches: ["main"]
+    branches: ["master", "main"]
     paths:
       - "package.json"
       - "CHANGELOG.md"
@@ -83,8 +83,13 @@ jobs:
             echo "::error ::مش قادر أقرا version/publisher/name من $PACKAGE_FILE"
             exit 1
           fi
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error ::رقم الإصدار '$VERSION' مش SemVer صالح في $PACKAGE_FILE"
+            exit 1
+          fi
+          # نفس الشكل اللي المتاجر بتقبله، وبيمنع أي حاجة غريبة توصل للشل أو للـtag
+          if [[ ! "$PUBLISHER" =~ ^[a-z0-9][a-z0-9-]{0,127}$ || ! "$EXT_NAME" =~ ^[a-z0-9][a-z0-9-]{0,127}$ ]]; then
+            echo "::error ::publisher أو name في $PACKAGE_FILE مش بالشكل المسموح"
             exit 1
           fi
 
@@ -102,15 +107,38 @@ jobs:
           import re, sys
 
           def parse_ver(v):
-              if not v:
-                  return ((0, 0, 0), 1, "")
-              main, _, pre = v.partition("-")
+              core, _, _build = v.partition("+")
+              main, _, pre = core.partition("-")
               nums = tuple(int(x) for x in re.findall(r"\d+", main)[:3])
               nums = nums + (0,) * (3 - len(nums))
-              return (nums, 0 if pre else 1, pre)
+              return nums, pre
+
+          def compare(a, b):
+              (an, ap), (bn, bp) = parse_ver(a), parse_ver(b)
+              if an != bn:
+                  return -1 if an < bn else 1
+              if ap == bp:
+                  return 0
+              if not ap:
+                  return 1
+              if not bp:
+                  return -1
+              left, right = ap.split("."), bp.split(".")
+              for x, y in zip(left, right):
+                  xn, yn = x.isdigit(), y.isdigit()
+                  if xn and yn:
+                      if int(x) != int(y):
+                          return -1 if int(x) < int(y) else 1
+                  elif xn != yn:
+                      return -1 if xn else 1
+                  elif x != y:
+                      return -1 if x < y else 1
+              if len(left) != len(right):
+                  return -1 if len(left) < len(right) else 1
+              return 0
 
           cur, prev = sys.argv[1], sys.argv[2]
-          print("true" if (not prev or parse_ver(cur) > parse_ver(prev)) else "false")
+          print("true" if (not prev or compare(cur, prev) > 0) else "false")
           PY
           )"
 
@@ -122,9 +150,9 @@ jobs:
             echo "is_prerelease=${IS_PRERELEASE}"
           } >> "$GITHUB_OUTPUT"
 
-          if [[ "${{ github.ref }}" != "refs/heads/main" ]]; then
+          if [[ "${{ github.ref }}" != "refs/heads/main" && "${{ github.ref }}" != "refs/heads/master" ]]; then
             echo "is_new_release=false" >> "$GITHUB_OUTPUT"
-            echo "::notice ::الفرع مش main — تحقق بس، من غير إصدار."
+            echo "::notice ::الفرع مش main ولا master — تحقق بس، من غير إصدار."
           elif [[ "${{ inputs.force_release }}" == "true" ]]; then
             echo "is_new_release=true" >> "$GITHUB_OUTPUT"
             echo "::notice ::force_release مفعّل لـ${TAG}."
@@ -196,7 +224,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/dist"
           OUT="$GITHUB_WORKSPACE/dist/aliflang-${{ needs.prepare.outputs.version }}.vsix"
-          npx --yes @vscode/vsce@3 package --no-dependencies --out "$OUT"
+          npx --yes @vscode/vsce@4.1.1 package --no-dependencies --out "$OUT"
           cd "$GITHUB_WORKSPACE/dist"
           sha256sum "$(basename "$OUT")" > SHA256SUMS.txt
           ls -lh
@@ -238,6 +266,8 @@ jobs:
           LC_ALL: C.UTF-8
           VER: ${{ needs.prepare.outputs.version }}
           CUR_TAG: ${{ needs.prepare.outputs.tag }}
+          PUBLISHER: ${{ needs.prepare.outputs.publisher }}
+          EXT_NAME: ${{ needs.prepare.outputs.extension_name }}
         run: |
           set -euo pipefail
 
@@ -269,7 +299,7 @@ jobs:
             echo "code --install-extension aliflang-${VER}.vsix"
             echo '```'
             echo ""
-            echo "أو من Open VSX: https://open-vsx.org/extension/${{ needs.prepare.outputs.publisher }}/${{ needs.prepare.outputs.extension_name }}"
+            echo "أو من Open VSX: https://open-vsx.org/extension/${PUBLISHER}/${EXT_NAME}"
             echo ""
             echo "### ما الجديد"
             echo ""
@@ -345,7 +375,7 @@ jobs:
             exit 0
           fi
 
-          npx --yes ovsx@latest publish dist/*.vsix --pat "$OVSX_PAT"
+          npx --yes ovsx@1.5.0 publish dist/*.vsix --pat "$OVSX_PAT"
           echo "اتنشر على Open VSX: https://open-vsx.org/extension/${PUBLISHER}/${EXT_NAME}"
 
   # ====================================================
@@ -393,5 +423,5 @@ jobs:
             exit 0
           fi
 
-          npx --yes @vscode/vsce@3 publish --packagePath dist/*.vsix --pat "$VSCE_PAT"
+          npx --yes @vscode/vsce@4.1.1 publish --packagePath dist/*.vsix --pat "$VSCE_PAT"
           echo "اتنشر على VS Code Marketplace: https://marketplace.visualstudio.com/items?itemName=${PUBLISHER}.${EXT_NAME}"

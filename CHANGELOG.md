@@ -11,6 +11,8 @@
 ### Fixed
 
 - التشغيل على الديسكتوب رجع للمفسّر المحلي في التيرمنال. الملف كان بيعدّي كل بيئة على إنها متصفح، فأمر "تشغيل الملف" على الديسكتوب كان بيروح لسيرفر التشغيل بدل `alif` المحلي. البيئة بتتحدد دلوقتي من `vscode.env.uiKind`: ويب على المتصفح، وديسكتوب على المحرر العادي.
+- تشغيل الكود بيتوقف في مجلد مش موثوق لحد ما توثّقه، والملف بيتحفظ قبل التشغيل المحلي عشان يتشغّل اللي المستخدم شايفه، والمسار بيتقتبس صح للشل النشط بدل ما يتزرع في نص الأمر.
+- تشخيص كل مستند بقى له مؤقته لوحده، وشريط الحالة بيظهر لملفات ألف بس، والتشغيل في المتصفح بينضّف اللوحة قبل كل تشغيل، والإيقاف وقت إعادة المحاولة بيمنع إرسال البرنامج فعلًا.
 - المثال اللي بيفتحه "افتح مثال" بقى يمشي على مفسّر ألف: علامة `:` بعد فاتحة البلوك (`دالة`، `بينما`، `اذا`، `والا`) زي المقاطع، و`اطبع(س)` بدل `"العدد: " + نص(س)` لأن `نص()` بيرمي خطأ نظام على السيرفر، وسطر إنجليزي جوه نص بدل `const total = 1 + 2;` اللي كان بيكسر النسق.
 
 ## [0.9.1] - 2026-12-24
@@ -84,8 +86,9 @@ First release meant for the Open VSX listing.
 
 - Web build of the desktop extension: one CommonJS file, `editor.rtlAutoDetect` instead of CSS injection, no `child_process`.
 
-[Unreleased]: https://github.com/instinct-skepr/alif-vscode-web/compare/aliflang-v0.9.1...HEAD
-[0.9.1]: https://github.com/instinct-skepr/alif-vscode-web/releases/tag/aliflang-v0.9.1
-[0.9.0]: https://github.com/instinct-skepr/alif-vscode-web/compare/aliflang-v0.8.0...aliflang-v0.9.0
-[0.8.0]: https://github.com/instinct-skepr/alif-vscode-web/releases/tag/aliflang-v0.8.0
-[0.7.0]: https://github.com/instinct-skepr/alif-vscode-web/releases/tag/aliflang-v0.7.0
+[Unreleased]: https://github.com/iskepr/AlifExtension/compare/aliflang-v0.9.2...HEAD
+[0.9.2]: https://github.com/iskepr/AlifExtension/releases/tag/aliflang-v0.9.2
+[0.9.1]: https://github.com/iskepr/AlifExtension/releases/tag/aliflang-v0.9.1
+[0.9.0]: https://github.com/iskepr/AlifExtension/compare/aliflang-v0.8.0...aliflang-v0.9.0
+[0.8.0]: https://github.com/iskepr/AlifExtension/releases/tag/aliflang-v0.8.0
+[0.7.0]: https://github.com/iskepr/AlifExtension/releases/tag/aliflang-v0.7.0

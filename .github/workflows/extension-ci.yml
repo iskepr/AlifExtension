@@ -11,6 +11,10 @@ on:
       - "test/**"
       - "language-configuration.json"
       - "CHANGELOG.md"
+      - "README.md"
+      - "LICENSE"
+      - "imgs/**"
+      - ".vscodeignore"
       - ".github/workflows/extension-ci.yml"
   pull_request:
     paths:
@@ -19,6 +23,10 @@ on:
       - "test/**"
       - "language-configuration.json"
       - "CHANGELOG.md"
+      - "README.md"
+      - "LICENSE"
+      - "imgs/**"
+      - ".vscodeignore"
       - ".github/workflows/extension-ci.yml"
   workflow_dispatch:
 
@@ -61,7 +69,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          npx --yes @vscode/vsce@3 package --no-dependencies --out "$GITHUB_WORKSPACE/dist/aliflang.vsix"
+          npx --yes @vscode/vsce@4.1.1 package --no-dependencies --out "$GITHUB_WORKSPACE/dist/aliflang.vsix"
 
       - name: Check What Went Into the VSIX
         run: |

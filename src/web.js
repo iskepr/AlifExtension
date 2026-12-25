@@ -396,7 +396,7 @@ function registerDiagnostics(context) {
 	const collection = vscode.languages.createDiagnosticCollection('alif');
 	context.subscriptions.push(collection);
 
-	let timer = null;
+	const timers = new Map();
 	const run = (document) => {
 		if (document.languageId !== 'alif') {
 			return;
@@ -409,16 +409,27 @@ function registerDiagnostics(context) {
 	};
 	// مستنية 250 مللي بعد آخر تعديل، عشان الكتابة السريعة ما تعملش حساب لكل حرف
 	const schedule = (document) => {
-		if (timer) {
-			clearTimeout(timer);
+		const key = document.uri.toString();
+		const pending = timers.get(key);
+		if (pending) {
+			clearTimeout(pending);
 		}
-		timer = setTimeout(() => {
-			timer = null;
-			run(document);
-		}, 250);
+		timers.set(
+			key,
+			setTimeout(() => {
+				timers.delete(key);
+				run(document);
+			}, 250)
+		);
 	};
 
 	context.subscriptions.push(
+		new vscode.Disposable(() => {
+			for (const pending of timers.values()) {
+				clearTimeout(pending);
+			}
+			timers.clear();
+		}),
 		vscode.workspace.onDidChangeTextDocument((event) => schedule(event.document)),
 		vscode.workspace.onDidOpenTextDocument((document) => run(document)),
 		vscode.workspace.onDidCloseTextDocument((document) => collection.delete(document.uri))
@@ -542,6 +553,12 @@ function registerRunCommand() {
 			vscode.window.showInformationMessage('افتح ملف الف الأول.');
 			return;
 		}
+		if (vscode.workspace.isTrusted === false) {
+			vscode.window.showWarningMessage(
+				'الإضافة مش بتشغّل كود في مجلد مش موثوق. وثّق المجلد (Trust) الأول وبعدين شغّل.'
+			);
+			return;
+		}
 		if (isWeb()) {
 			await runInBrowser(editor);
 			return;
@@ -552,8 +569,16 @@ function registerRunCommand() {
 
 // على الديسكتوب: مفسّر محلي، ومفيش رجوع صامت للسيرفر لو مش موجود
 async function runOnDesktop(editor) {
-	if (editor.document.isUntitled) {
-		const saved = await editor.document.save();
+	const document = editor.document;
+	if (document.uri.scheme !== 'file') {
+		vscode.window.showInformationMessage(
+			'المستند ده مش ملف على القرص، فمينفعش يتشغّل بالمفسّر المحلي. احفظه في ملف الأول.'
+		);
+		return;
+	}
+	// المفسّر بيقرا الملف من القرص، فالتعديلات اللي لسه ما اتحفظتش لازم تتحفظ الأول
+	if (document.isUntitled || document.isDirty) {
+		const saved = await document.save();
 		if (!saved) {
 			return;
 		}
@@ -572,13 +597,28 @@ async function runOnDesktop(editor) {
 		}
 		return;
 	}
-	const command = /\s/.test(exe) ? '"' + exe + '"' : exe;
-	const file = '"' + editor.document.uri.fsPath + '"';
+	// المستخدم ممكن يقفل التيرمنال، فبنفتح واحد جديد بدل ما نستخدم اللي اتقفل
+	if (terminal && vscode.window.terminals.indexOf(terminal) === -1) {
+		terminal = null;
+	}
 	if (!terminal) {
 		terminal = vscode.window.createTerminal('الف');
 	}
 	terminal.show();
-	terminal.sendText(command + ' ' + file);
+	terminal.sendText(shellQuote(exe) + ' ' + shellQuote(document.uri.fsPath));
+}
+
+// اقتباس آمن لمعاملات الشل: cmd بندبل علامة التنصيص، وباورشل بيلفّ بعلامة واحدة، وشل POSIX كمان
+function shellQuote(value) {
+	const text = String(value);
+	const shell = String((vscode.env && vscode.env.shell) || '').toLowerCase();
+	if (/pwsh|powershell/.test(shell)) {
+		return "'" + text.replace(/'/g, "''") + "'";
+	}
+	if (/cmd(\.exe)?$/.test(shell)) {
+		return '"' + text.replace(/"/g, '""') + '"';
+	}
+	return "'" + text.replace(/'/g, "'\\''") + "'";
 }
 
 // المفسّر المحلي: الإعداد الأول، وبعده أسماء الأداة المعروفة على PATH
@@ -620,11 +660,12 @@ const INPUT_GUARD = 'ادخل';
 let playgroundSocket = null;
 let playgroundBusy = false;
 let playgroundRuns = 0;
+let runGeneration = 0;
 
 // اللوحة: مخرج البرنامج بس، من غير فواصل ولا هيدر. لوحة عادية مش تيرمنال،
 // لأن تيرمنال VS Code بيرسم العربي بالترتيب المنطقي من غير bidi فيطلع مقلوب.
 const ERROR_MARK = '\u2716 ';
-const ECHO_LINE = /^\s*-{2,}.*-{2,}\s*$/;
+const ECHO_LINE = /^\s*-{3,}\s*$/;
 
 let outputChannel = null;
 
@@ -644,6 +685,9 @@ function playgroundChannel() {
 
 // السيرفر على خطة مجانية وبيصحى بعد سكون، فأول اتصال بياخد وقت: بنستنى ونعيد بدل ما نفشل فورًا
 function connectPlayground(output) {
+	if (typeof WebSocket === 'undefined') {
+		return Promise.reject(new Error('WebSocket مش متاح في البيئة دي'));
+	}
 	return new Promise((resolve, reject) => {
 		let tries = 0;
 		const attempt = () => {
@@ -715,6 +759,7 @@ function stopRun() {
 		vscode.window.showInformationMessage('مفيش برنامج شغال دلوقتي.');
 		return;
 	}
+	runGeneration += 1;
 	finishRun(output, 'اتقفل الاتصال. البرنامج بيكمل على السيرفر لحد ما يخلص، مفيش أمر إيقاف في بروتوكول التشغيل.');
 }
 
@@ -800,14 +845,24 @@ async function runInBrowser(editor) {
 		output.appendLine('فيه برنامج شغال بالفعل. اضغط إيقاف الأول.');
 		return;
 	}
+	output.clear();
 	setRunning(true);
 	playgroundRuns += 1;
+	const generation = ++runGeneration;
 	try {
 		if (!playgroundSocket || playgroundSocket.readyState > 1) {
 			playgroundSocket = await connectPlayground(output);
 		}
 	} catch (error) {
+		if (String((error && error.message) || error).indexOf('WebSocket') !== -1) {
+			finishRun(output, 'البيئة دي ما فيهاش WebSocket، فالتشغيل عبر السيرفر مش متاح فيها. شغّل المفسّر المحلي.');
+			return;
+		}
 		finishRun(output, 'مش قادر أوصل بسيرفر التشغيل بعد ' + PLAYGROUND_TRIES + ' محاولات. اتأكد من الإنترنت وجرب تاني.');
+		return;
+	}
+	if (generation !== runGeneration) {
+		// المستخدم ضغط إيقاف وهو لسه بيحاول يتصل، فمفيش حاجة تتبعت
 		return;
 	}
 	const socket = playgroundSocket;
@@ -963,7 +1018,12 @@ function registerStatusBar(context) {
 	context.subscriptions.push(item);
 
 	const update = () => {
-		const uri = vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.uri;
+		const editor = vscode.window.activeTextEditor;
+		if (!editor || editor.document.languageId !== 'alif') {
+			item.hide();
+			return;
+		}
+		const uri = editor.document.uri;
 		if (rtlSupported(uri)) {
 			item.text = rtlEnabled(uri) ? '$(arrow-swap) RTL' : '$(circle-slash) RTL';
 			item.tooltip = rtlEnabled(uri)

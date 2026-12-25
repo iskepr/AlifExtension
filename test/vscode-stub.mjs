@@ -45,6 +45,8 @@ export function createVscode() {
 		decorations: [],
 		listeners: [],
 		outputs: [],
+		terminals: [],
+		opened: [],
 		unknown: [],
 	};
 
@@ -139,15 +141,23 @@ export function createVscode() {
 			createTerminal: () => {
 				const terminal = {
 					name: 'alif',
-					sendText: () => {},
+					sent: [],
+					sendText: (text) => terminal.sent.push(text),
 					show: () => {},
 					hide: () => {},
-					dispose: () => {},
+					dispose: () => {
+						const index = api.window.terminals.indexOf(terminal);
+						if (index !== -1) {
+							api.window.terminals.splice(index, 1);
+						}
+					},
 					exitStatus: undefined,
 				};
+				log.terminals.push(terminal);
 				api.window.terminals.push(terminal);
 				return terminal;
 			},
+			onDidChangeVisibleTextEditors: () => record(log.listeners, 'onDidChangeVisibleTextEditors'),
 			onDidChangeActiveTextEditor: () => record(log.listeners, 'onDidChangeActiveTextEditor'),
 			onDidCloseTerminal: () => record(log.listeners, 'onDidCloseTerminal'),
 			withProgress: (_options, task) =>
@@ -160,11 +170,14 @@ export function createVscode() {
 			textDocuments: [],
 			rootPath: undefined,
 			name: undefined,
+			isTrusted: true,
 			getConfiguration: () => configuration(),
 			getWorkspaceFolder: () => undefined,
 			asRelativePath: (value) => value,
 			applyEdit: async () => true,
-			openTextDocument: async (path) => ({
+			openTextDocument: async (path) => {
+				log.opened.push(path);
+				return {
 				uri: uri(typeof path === 'string' ? path : '/sample.alif'),
 				fileName: typeof path === 'string' ? path : '/sample.alif',
 				languageId: 'alif',
@@ -174,8 +187,9 @@ export function createVscode() {
 				lineAt: () => ({ text: '', range: new api.Range(0, 0, 0, 0) }),
 				positionAt: (offset) => new api.Position(offset, 0),
 				getWordRangeAtPosition: () => undefined,
-				save: async () => true,
-			}),
+					save: async () => true,
+				};
+			},
 			findFiles: async () => [],
 			fs: {
 				readFile: async () => new Uint8Array(),
@@ -259,7 +273,9 @@ export function createVscode() {
 		env: {
 			language: 'ar',
 			appName: 'Visual Studio Code',
-			appHost: 'web',
+			appHost: 'desktop',
+			uiKind: 1,
+			shell: '/bin/bash',
 			openExternal: async () => true,
 			clipboard: { writeText: async () => {}, readText: async () => '' },
 		},
@@ -470,6 +486,7 @@ export function createVscode() {
 			}
 		},
 
+		UIKind: { Desktop: 1, Web: 2 },
 		StatusBarAlignment: { Left: 1, Right: 2 },
 		ViewColumn: { Active: -1, Beside: -2, One: 1, Two: 2, Three: 3 },
 		ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },

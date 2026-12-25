@@ -421,7 +421,28 @@ test('الـsnippets سليمة', () => {
 		assert.ok(snippet.body, 'الـsnippet ' + name + ' ناقصه body');
 		const body = Array.isArray(snippet.body) ? snippet.body.join('\n') : String(snippet.body);
 		assert.ok(body.trim().length > 0, 'الـsnippet ' + name + ' فاضي');
+
+		// أي snippet بيفتح بلوك لازم ينتهي بنقطتين وبعده سطر مزحزح للجسم
+		const lines = body.split('\n');
+		const openers = ['دالة', 'اذا', 'اواذا', 'والا', 'بينما', 'لاجل', 'صنف', 'حاول', 'خلل'];
+		for (let index = 0; index < lines.length; index++) {
+			const line = lines[index];
+			const word = line.trim().split(/[\s(]/)[0];
+			if (!openers.includes(word)) {
+				continue;
+			}
+			assert.ok(line.trim().endsWith(':'), 'الـsnippet ' + name + ': فاتحة البلوك «' + word + '» من غير نقطتين');
+			const next = lines[index + 1];
+			assert.ok(next !== undefined, 'الـsnippet ' + name + ': «' + word + '» من غير جسم');
+			assert.match(next, /^\t|^ {2,}/, 'الـsnippet ' + name + ': جسم «' + word + '» مش مزحزح');
+		}
 	}
+
+	// الشكل المطلوب لدالة جديدة: اسم، ومعاملات، ونقطتين، وجسم في سطر مزحزح
+	const fn = snippets['إنشاء دالة'];
+	assert.ok(fn, 'مفيش snippet لإنشاء دالة');
+	assert.equal(fn.body[0], 'دالة ${1:اسم_الدالة}(${2}):', 'سطر تعريف الدالة مش بالنمط المطلوب');
+	assert.match(fn.body[1] || '', /^\t/, 'جسم الدالة مش في سطر جديد بمسافة بادئة');
 });
 
 test('الثيم فيه ألوان صالحة', () => {

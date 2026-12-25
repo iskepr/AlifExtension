@@ -341,8 +341,10 @@ function provideOnTypeFormattingEdits(document, position, ch) {
 	const lineText = document.lineAt(position.line).text;
 	const masked = maskCode(lineText);
 	let text = lineText.replace(/[ \t]+$/, '');
+	// الموضع اللي شغّل النداء، مش آخر رمز في السطر
+	const trigger = Math.min(Math.max(position.character - 1, 0), Math.max(text.length - 1, 0));
 	if (ch === ')') {
-		const close = text.lastIndexOf(')');
+		const close = text[trigger] === ')' ? trigger : -1;
 		if (close !== -1 && masked[close] === ')') {
 			// مفيش مسافة قبل القفل ولا بعد الفتح اللي بيقفل عليه
 			text = text.slice(0, close).replace(/[ \t]+$/, '') + text.slice(close);
@@ -364,7 +366,7 @@ function provideOnTypeFormattingEdits(document, position, ch) {
 			}
 		}
 	} else if (ch === ':') {
-		const colon = text.lastIndexOf(':');
+		const colon = text[trigger] === ':' ? trigger : -1;
 		if (colon !== -1 && masked[colon] === ':') {
 			text = text.slice(0, colon).replace(/[ \t]+$/, '') + ':' + text.slice(colon + 1).replace(/^[ \t]+/, '');
 		}
@@ -1891,14 +1893,25 @@ function organizeImportsAction(document) {
 	if (!changed) {
 		return null;
 	}
-	const last = blocks[blocks.length - 1].last;
 	const action = new vscode.CodeAction('رتّب الاستيرادات', vscode.CodeActionKind.SourceOrganizeImports);
 	action.edit = new vscode.WorkspaceEdit();
-	action.edit.replace(
-		document.uri,
-		new vscode.Range(first, 0, last, lines[last].length),
-		ordered.map((block) => block.text).join('\n')
-	);
+	// كل مجموعة استيرادات متتالية بتتبدل لوحدها، فاللي بينها من تعليق أو سطر فاضي بيفضل زي ما هو
+	let cursor = 0;
+	for (const group of groups) {
+		const sorted = group.slice().sort((a, b) => a.text.localeCompare(b.text, 'ar'));
+		const replacement = sorted.map((block) => block.text).join('\n');
+		const original = group.map((block) => block.text).join('\n');
+		cursor += group.length;
+		if (replacement === original) {
+			continue;
+		}
+		const groupLast = group[group.length - 1].last;
+		action.edit.replace(
+			document.uri,
+			new vscode.Range(group[0].first, 0, groupLast, lines[groupLast].length),
+			replacement
+		);
+	}
 	return action;
 }
 
@@ -2046,8 +2059,12 @@ function callHierarchyItem(name, uri, line, start, end) {
 	return { name, kind: vscode.SymbolKind.Function, detail: '', uri, range, selectionRange: selection };
 }
 
-// نص الملف محفوظ عشان ما يتقراش مرتين في نفس الطلب
+// نص الملف محفوظ عشان ما يتقراش مرتين في نفس الطلب، وبيتفضّى أول ما ملف يتغير
 const hierarchyTextCache = new Map();
+
+function clearHierarchyTextCache() {
+	hierarchyTextCache.clear();
+}
 
 async function textOfUri(uri) {
 	const key = uri.toString();
@@ -2063,7 +2080,14 @@ function isCallSite(maskedLine, endCharacter) {
 	return leadingTrim(maskedLine.slice(endCharacter)).startsWith('(');
 }
 
-function registerCallHierarchyProvider() {
+function registerCallHierarchyProvider(context) {
+	if (context) {
+		context.subscriptions.push(
+			vscode.workspace.onDidChangeTextDocument(() => clearHierarchyTextCache()),
+			vscode.workspace.onDidSaveTextDocument(() => clearHierarchyTextCache()),
+			vscode.workspace.onDidCloseTextDocument(() => clearHierarchyTextCache())
+		);
+	}
 	return vscode.languages.registerCallHierarchyProvider('alif', {
 		async prepareCallHierarchy(document, position) {
 			try {
@@ -2103,7 +2127,17 @@ function registerCallHierarchyProvider() {
 					return [];
 				}
 				const groups = new Map();
+				const selfPath = item.uri.toString();
+				const defLine = item.range ? item.range.start.line : -1;
 				for (const location of entry.references) {
+					const locationPath = location.uri.toString();
+					// النداء بيتحسب للتعريف المختار بس: نفس الملف، أو ملف بيستورد الاسم من هنا
+					if (locationPath !== selfPath) {
+						const imported = projectIndex.imports.get(locationPath);
+						if (!imported || !imported.has(item.name)) {
+							continue;
+						}
+					}
 					const text = await textOfUri(location.uri);
 					if (text === null) {
 						continue;
@@ -2121,7 +2155,15 @@ function registerCallHierarchyProvider() {
 					if (!isCallSite(maskedLine, location.range.end.character)) {
 						continue;
 					}
-					const host = enclosingFunctionOf(lines, location.range.start.line);
+					let host = enclosingFunctionOf(lines, location.range.start.line);
+					// النداء لازم يكون جوه جسم الدالة، مش بعد نهايتها
+					if (host && blockEndLine(lines, host.line) < location.range.start.line) {
+						host = null;
+					}
+					// سطر التعريف نفسه مش نداء للتعريف
+					if (locationPath === selfPath && defLine === location.range.start.line) {
+						continue;
+					}
 					const key = location.uri.toString() + ':' + (host ? host.line : -1);
 					if (!groups.has(key)) {
 						groups.set(key, {
@@ -3375,7 +3417,7 @@ function activate(context) {
 		context.subscriptions.push(registerWorkspaceSymbolProvider());
 	}
 	if (typeof vscode.languages.registerCallHierarchyProvider === 'function') {
-		context.subscriptions.push(registerCallHierarchyProvider());
+		context.subscriptions.push(registerCallHierarchyProvider(context));
 	}
 	if (typeof vscode.languages.registerDocumentHighlightProvider === 'function') {
 		context.subscriptions.push(registerDocumentHighlightProvider());

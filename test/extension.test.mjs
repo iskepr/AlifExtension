@@ -1628,6 +1628,14 @@ test('إجراءات الكود: استيراد ناقص، استيراد غير
 		'الاستيراد المستخدم اتعرض للحذف'
 	);
 
+	// اسم جوه نص: مفيش اقتراح استيراد حتى لو الاسم معرّف في ملف تاني
+	const insideString = fakeDocument(api, 'اطبع("ترحيب")\n', '/ws/أ/جوه_نص.alif');
+	const stringActions = await actions.provideCodeActions(insideString, new api.Range(0, 7, 0, 7));
+	assert.ok(
+		!stringActions.some((action) => String(action.title).startsWith('استورد')),
+		'اتعرض استيراد لاسم جوه نص'
+	);
+
 	// ترتيب الاستيرادات
 	const messy = fakeDocument(api, files['/ws/أ/مبعتر.alif'], '/ws/أ/مبعتر.alif');
 	const organize = (await actions.provideCodeActions(messy, new api.Range(0, 0, 0, 0))).find(
@@ -1639,6 +1647,28 @@ test('إجراءات الكود: استيراد ناقص، استيراد غير
 		['استورد أ.حزمة\nاستورد الرياضيات'],
 		'ترتيب الاستيرادات غلط'
 	);
+
+	// تعليق بين مجموعتين: الترتيب بيمس المجموعة اللي بعد التعليق بس، والتعليق بيفضل مكانه
+	const withComment = fakeDocument(api, 'استورد الرياضيات\n# تعليق\nاستورد ب\nاستورد أ\n', '/ws/أ/تعليق.alif');
+	const grouped = (await actions.provideCodeActions(withComment, new api.Range(0, 0, 0, 0))).find(
+		(action) => action.kind === api.CodeActionKind.SourceOrganizeImports
+	);
+	assert.ok(grouped, 'مفيش إجراء ترتيب للاستيرادات اللي بعد تعليق');
+	assert.equal(grouped.edit.edits.length, 1, 'الترتيب عدّل أكتر من مجموعة');
+	assert.equal(grouped.edit.edits[0].range.start.line, 2, 'الترتيب بدأ من سطر غلط وده بيمسح التعليق');
+	assert.equal(grouped.edit.edits[0].newText, 'استورد أ\nاستورد ب', 'ترتيب المجموعة التانية غلط');
+});
+
+test('تنسيق أثناء الكتابة بيشتغل على الحرف اللي اتكتب مش آخر حرف في السطر', () => {
+	const { log, api } = activate();
+	const provider = log.providers.find((entry) => entry.kind === 'onTypeFormatting');
+	assert.ok(provider, 'مفيش provider للتنسيق أثناء الكتابة');
+
+	const document = fakeDocument(api, 'اطبع( س ) + اطبع( ص )', '/ws/سطر.alif');
+	const atFirstClose = document.lineAt(0).text.indexOf(')') + 1;
+	const edits = provider.provider.provideOnTypeFormattingEdits(document, new api.Position(0, atFirstClose), ')');
+	assert.equal(edits.length, 1, 'مفيش تعديل على القوس اللي اتكتب');
+	assert.equal(edits[0].newText, 'اطبع(س) + اطبع( ص )', 'التنسيق مسّ نداء تاني في نفس السطر');
 });
 
 test('تلميحات أسماء المعاملات بتظهر عند النداء وبتتقفل من الإعدادات', () => {
@@ -1886,7 +1916,12 @@ test('تنسيق أثناء الكتابة بيصلّح السطر عند الق
 	const { log, api } = activate({ child_process: fakeChild });
 	const provider = providerOf(log, 'onTypeFormatting');
 	const document = fakeDocument(api, 'اطبع( س )   \nدالة أ (س) :\n', '/ws/تنسيق.alif');
-	const editsAt = (line, ch) => provider.provideOnTypeFormattingEdits(document, new api.Position(line, 0), ch);
+	// VS Code بيبعت الموضع بعد الحرف اللي اتكتب، فبنجيب مكان آخر حرف من نوعه في السطر
+	const editsAt = (line, ch) => {
+		const text = document.lineAt(line).text;
+		const at = text.lastIndexOf(ch) + 1;
+		return provider.provideOnTypeFormattingEdits(document, new api.Position(line, at), ch);
+	};
 
 	assert.equal(editsAt(0, ')')[0].newText, 'اطبع(س)', 'القوس مش بينضّف السطر');
 	assert.equal(editsAt(1, ':')[0].newText, 'دالة أ (س):', 'النقطتين مش بينضّفوا السطر');

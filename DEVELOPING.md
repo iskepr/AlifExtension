@@ -82,4 +82,6 @@ code --install-extension aliflang-*.vsix
 node --test test/*.test.mjs
 ```
 
-الاختبارات بتحمّل `src/web.js` بنفس طريقة مضيف الويب في VS Code (`new Function('module', 'exports', 'require', source)`) مع بديل لوحدة `vscode` في `test/vscode-stub.mjs`، وبعدين بتتأكد إن كل أمر وprovider ومساهمة المانيفست بيوعد بيها متسجّلة فعلًا. ومش بتغلّف حاجة ومش بتلمس حاجة بره المجلد ده، فبتشتغل على Node عادي من غير أي اعتماديات. `.github/workflows/extension-ci.yml` بيشغّلها على كل تغيير في الملفات اللي الإضافة بتشحنها (فلتر `paths` فيه بيسردها)، و`extension-release.yml` بيشغّلها تاني قبل أي إصدار.
+الاختبارات بتحمّل `src/web.js` بنفس طريقة مضيف الويب في VS Code (`new Function('module', 'exports', 'require', source)`) مع بديل لوحدة `vscode` في `test/vscode-stub.mjs`، وبعدين بتتأكد إن كل أمر وprovider ومساهمة المانيفست بيوعد بيها متسجّلة فعلًا. ومش بتغلّف حاجة ومش بتلمس حاجة بره المجلد ده، فبتشتغل على Node عادي من غير أي اعتماديات. المجموعة الحالية 72 تست. لما تضيف provider جديد، ضيفه لقايمة الـproviders في تست خط الأساس في نفس الكوميت، ولما تستخدم API أحدث من Chrome 58 حوّله لبديل متوافق وضيفه لقايمة الحارس في نفس الكوميت كمان، وإلا خط الأساس هيفشل على أول تعديل.
+
+`.github/workflows/extension-ci.yml` بيشغّلها على كل تغيير في الملفات اللي الإضافة بتشحنها (فلتر `paths` فيه بيسردها)، و`extension-release.yml` بيشغّلها تاني قبل أي إصدار.

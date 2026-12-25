@@ -1599,6 +1599,48 @@ function blockEndLine(lines, startLine) {
 	return end;
 }
 
+// طي البلوكات: الدالة والصنف والشرط والحلقة، وتعليقات متتالية
+function foldingRangesOf(document) {
+	const lines = document.getText().split(/\r?\n/);
+	const ranges = [];
+	const commentKind = vscode.FoldingRangeKind && vscode.FoldingRangeKind.Comment;
+	const opener = /^(دالة|صنف|اذا|بينما|لاجل|حاول|خلل)[\s(]/;
+	for (let i = 0; i < lines.length; i++) {
+		const trimmed = leadingTrim(lines[i]);
+		if (!trimmed) {
+			continue;
+		}
+		// التعليقات بتتقري من السطر نفسه، لأن maskCode بيشيل محتواها
+		if (trimmed.startsWith('#')) {
+			let last = i;
+			while (last + 1 < lines.length && leadingTrim(lines[last + 1]).startsWith('#')) {
+				last++;
+			}
+			if (last > i) {
+				ranges.push({ start: i, end: last, kind: commentKind });
+			}
+			i = last;
+			continue;
+		}
+		// البلوك لازم يفتح بنقطتين في آخر السطر، والسطر اللي بعده متزحزح
+		const masked = maskCode(lines[i]);
+		if (!opener.test(leadingTrim(masked)) || !leadingTrim(masked).endsWith(':')) {
+			continue;
+		}
+		const end = blockEndLine(lines, i);
+		if (end > i) {
+			ranges.push({ start: i, end });
+		}
+	}
+	return ranges;
+}
+
+function registerFoldingRangeProvider() {
+	return vscode.languages.registerFoldingRangeProvider('alif', {
+		provideFoldingRanges: (document) => foldingRangesOf(document)
+	});
+}
+
 // رموز الملف: الدوال والأصناف والمتغيرات، متداخلة حسب التزحزح
 function documentSymbols(document) {
 	const lines = document.getText().split(/\r?\n/);
@@ -3205,6 +3247,9 @@ function activate(context) {
 	}
 	if (typeof vscode.languages.registerDocumentHighlightProvider === 'function') {
 		context.subscriptions.push(registerDocumentHighlightProvider());
+	}
+	if (typeof vscode.languages.registerFoldingRangeProvider === 'function') {
+		context.subscriptions.push(registerFoldingRangeProvider());
 	}
 	if (typeof vscode.languages.registerDocumentSymbolProvider === 'function') {
 		context.subscriptions.push(registerDocumentSymbolProvider());

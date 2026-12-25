@@ -231,7 +231,8 @@ export function createVscode() {
 			onDidChangeWorkspaceFolders: () => record(log.listeners, 'onDidChangeWorkspaceFolders'),
 		},
 
-		languages: {
+		FoldingRangeKind: { Comment: 'comment', Imports: 'imports', Region: 'region' },
+	languages: {
 			registerHoverProvider: (selector, provider) => {
 				log.providers.push({ kind: 'hover', selector, provider });
 				return disposable();

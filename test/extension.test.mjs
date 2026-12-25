@@ -1259,6 +1259,7 @@ test('خط الأساس: كل أمر في المانيفست متسجل، ومف
 			'definition',
 			'documentHighlight',
 			'documentSymbol',
+			'foldingRange',
 			'formatting',
 			'hover',
 			'inlayHint',
@@ -1288,6 +1289,37 @@ test('خط الأساس: المقاطع 46، وكل مقطع له prefix وbody 
 			'مقطع أساسي ناقص: ' + prefix
 		);
 	}
+});
+
+test('طي البلوكات: الدالة والصنف والشرط والتعليقات المتتالية', () => {
+	const { log, api } = activate();
+	const text = [
+		'# تعليق أول',
+		'# تعليق تاني',
+		'دالة جمع(ا, ب):',
+		'\tاذا ا > ب:',
+		'\t\tارجع ا',
+		'\tارجع ب',
+		'',
+		'صنف شخص:',
+		'\tعام الاسم',
+		'',
+		'اطبع("خلاص")',
+	].join('\n');
+	const document = fakeDocument(api, text, '/ws/طي.alif');
+	const ranges = providerOf(log, 'foldingRange').provideFoldingRanges(document);
+	const at = (line) => ranges.find((range) => range.start === line);
+
+	assert.ok(at(0), 'التعليقات المتتالية ما اتطوتش');
+	assert.equal(at(0).end, 1, 'مدى التعليقات غلط');
+	assert.equal(at(0).kind, 'comment', 'نوع طي التعليقات غلط');
+	assert.ok(at(2), 'الدالة ما اتطوتش');
+	assert.equal(at(2).end, 5, 'مدى طي الدالة لازم يوصل آخر سطر في جسمها');
+	assert.ok(at(3), 'الشرط اللي جوه الدالة ما اتطوىش');
+	assert.equal(at(3).end, 4, 'مدى طي الشرط غلط');
+	assert.ok(at(7), 'الصنف ما اتطوىش');
+	assert.equal(at(7).end, 8, 'مدى طي الصنف غلط');
+	assert.equal(at(10), undefined, 'سطر عادي اتطوى');
 });
 
 test('المقاطع: كل prefix فريد، والجديد مبني على كلمات اللغة', () => {

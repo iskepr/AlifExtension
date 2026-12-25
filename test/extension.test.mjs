@@ -1666,3 +1666,56 @@ test('شيل الاستيراد بيمسح الاستيراد المقسم عل�
 	assert.equal(deleted.range.start.line, 0, 'المسح مش بيبدأ من أول سطر الاستيراد');
 	assert.equal(deleted.range.end.line, 2, 'المسح مش شامل سطرين الاستيراد');
 });
+
+test('رموز مساحة العمل بتقف عند 200 نتيجة', async () => {
+	const lines = [];
+	for (let i = 1; i <= 250; i++) {
+		lines.push('دالة ع' + i + ' ()');
+		lines.push('    ارجع ' + i);
+	}
+	const files = { '/ws/كبير.alif': lines.join('\n') + '\n' };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const results = await providerOf(log, 'workspaceSymbol').provideWorkspaceSymbols('');
+	assert.equal(results.length, 200, 'عدد نتائج رموز مساحة العمل مش عند السقف');
+});
+
+test('شيل الاستيراد بيمسح سطر الرياضيات بالظبط ومش بيمسح المستخدم', async () => {
+	const text = 'استورد الرياضيات\nاستورد وقت\nقيمة = 1\nوقت.انتظر(قيمة)\n';
+	const files = { '/ws/استيرادات.alif': text };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const document = fakeDocument(api, text, '/ws/استيرادات.alif');
+	const actions = await providerOf(log, 'codeActions').provideCodeActions(document, new api.Range(0, 0, 0, 0));
+	const removals = actions.filter((action) => String(action.title).includes('شيل الاستيراد'));
+	assert.equal(removals.length, 1, 'عدد إجراءات شيل الاستيراد غلط: ' + removals.map((a) => a.title).join(' | '));
+	assert.ok(String(removals[0].title).includes('الرياضيات'), 'الإجراء اتوجه للاستيراد الغلط');
+	const deleted = removals[0].edit.edits.find((item) => item.deleted);
+	assert.equal(deleted.range.start.line, 0, 'المسح مش على سطر الرياضيات');
+	assert.equal(deleted.range.end.line, 1, 'المسح مش على سطر واحد بالظبط');
+});
+
+test('prepareRename بيرفض الكلمات المحجوزة وبيقبل الاسم العادي', () => {
+	const text = 'دالة احسب (س)\n    ارجع س\n';
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild });
+	const document = fakeDocument(api, text);
+	const rename = providerOf(log, 'rename');
+	assert.equal(rename.prepareRename(document, new api.Position(0, 2)), null, 'prepareRename قبل كلمة محجوزة');
+	assert.ok(rename.prepareRename(document, new api.Position(0, 7)), 'prepareRename رفض اسم عادي');
+});
+
+test('رموز مساحة العمل بتشوف تعديل ملف مفتوح لسه ما اتحفظش', async () => {
+	const files = { '/ws/مفتوح.alif': 'دالة قديمة ()\n    ارجع 1\n' };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const symbols = providerOf(log, 'workspaceSymbol');
+	await symbols.provideWorkspaceSymbols('');
+
+	const open = fakeDocument(api, 'دالة جديدة ()\n    ارجع 1\n', '/ws/مفتوح.alif');
+	open.version = 2;
+	api.workspace.textDocuments.push(open);
+	const names = (await symbols.provideWorkspaceSymbols('')).map((item) => item.name);
+	assert.ok(names.includes('جديدة'), 'تعديل الملف المفتوح مش ظاهر في رموز مساحة العمل');
+	assert.ok(!names.includes('قديمة'), 'الاسم القديم لسه ظاهر بعد التعديل');
+});

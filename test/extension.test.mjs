@@ -1272,22 +1272,40 @@ test('خط الأساس: كل أمر في المانيفست متسجل، ومف
 	);
 });
 
-test('خط الأساس: المقاطع 36، وكل مقطع له prefix وbody ووصف', () => {
+test('خط الأساس: المقاطع 46، وكل مقطع له prefix وbody ووصف', () => {
 	const snippets = JSON.parse(read('src', 'snippets', 'alif.json'));
 	const names = Object.keys(snippets);
-	assert.equal(names.length, 36, 'عدد المقاطع اتغير');
+	assert.equal(names.length, 46, 'عدد المقاطع اتغير');
 	for (const name of names) {
 		const snippet = snippets[name];
 		assert.ok(snippet.prefix, 'مقطع من غير prefix: ' + name);
 		assert.ok(snippet.body, 'مقطع من غير body: ' + name);
 		assert.ok(snippet.description, 'مقطع من غير وصف: ' + name);
 	}
-	for (const prefix of ['دالة', 'اذا', 'لاجل', 'صنف', 'حاول']) {
+	for (const prefix of ['دالة', 'اذا', 'لاجل', 'صنف', 'حاول', 'لكل', 'لكلمع', 'دالةر', 'اذاكامل', 'طول', 'نوع', 'نص']) {
 		assert.ok(
 			names.some((name) => String(snippets[name].prefix).startsWith(prefix)),
 			'مقطع أساسي ناقص: ' + prefix
 		);
 	}
+});
+
+test('المقاطع: كل prefix فريد، والجديد مبني على كلمات اللغة', () => {
+	const snippets = JSON.parse(read('src', 'snippets', 'alif.json'));
+	const prefixes = Object.values(snippets).map((snippet) => String(snippet.prefix));
+	assert.equal(new Set(prefixes).size, prefixes.length, 'في prefix متكرر بين المقاطع');
+
+	const firstLine = (prefix) => String(snippets[Object.keys(snippets).find((name) => String(snippets[name].prefix) === prefix)].body[0]);
+	for (const prefix of ['لكل', 'لكلمع', 'دالةر', 'دالةب', 'اذاكامل', 'طول', 'نوع', 'نص', 'قاموسف', 'اطبعم']) {
+		assert.ok(prefixes.includes(prefix), 'مقطع جديد ناقص: ' + prefix);
+	}
+	assert.match(firstLine('لكل'), /^لاجل \$\{1:العنصر\} في /, 'حلقة على قائمة مش على شكل لاجل ... في ...');
+	assert.match(firstLine('لكلمع'), /^لاجل .*مدى\(طول\(/, 'حلقة العداد مش مبنية على مدى وطول');
+	assert.match(firstLine('دالةر'), /^دالة /, 'دالة بترجع قيمة مش بادئة بـدالة');
+	assert.match(snippets[Object.keys(snippets).find((name) => String(snippets[name].prefix) === 'دالةر')].body.join('\n'), /ارجع /, 'دالة الإرجاع مفيهاش ارجع');
+	assert.match(firstLine('اذاكامل'), /^اذا /, 'الشرط الكامل مش بادئ بـاذا');
+	assert.match(snippets[Object.keys(snippets).find((name) => String(snippets[name].prefix) === 'اذاكامل')].body.join('\n'), /والا:/, 'الشرط الكامل مفيهوش والا');
+	assert.match(firstLine('اطبعم'), /^اطبع\(م"/, 'الطبع المنسق مش مبني على نص منسق');
 });
 
 test('خط الأساس: الإكمال بيجيب أسماء المستخدمة وكلمات اللغة بشرحها', () => {

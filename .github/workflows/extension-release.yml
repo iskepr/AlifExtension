@@ -1,7 +1,7 @@
 name: Alif Extension Release
 
 # إصدار تلقائي لإضافة ألف:
-# لو رقم الإصدار في package.json اتغيّر عن آخر tag (aliflang-v*)
+# لو رقم الإصدار في package.json اتغيّر عن آخر tag (v*)
 # يتعمل tag + GitHub Release بالـ.vsix، وتترفع الإضافة على Open VSX وVS Code Marketplace.
 #
 # المفاتيح بتتقرا من secrets ومش بتتحط في الكود:
@@ -42,7 +42,7 @@ env:
   EXT_DIR: "."
   PACKAGE_FILE: "package.json"
   CHANGELOG_FILE: "CHANGELOG.md"
-  TAG_PREFIX: "aliflang-v"
+  TAG_PREFIX: "v"
   NODE_VERSION: "22"
 
 jobs:

@@ -77,6 +77,6 @@
 
 - نسخة الويب من إضافة الديسكتوب: ملف CommonJS واحد، و`editor.rtlAutoDetect` بدل حقن CSS، ومن غير `child_process`.
 
-[Unreleased]: https://github.com/iskepr/AlifExtension/compare/aliflang-v0.8.0...HEAD
-[0.8.0]: https://github.com/iskepr/AlifExtension/releases/tag/aliflang-v0.8.0
+[Unreleased]: https://github.com/iskepr/AlifExtension/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/iskepr/AlifExtension/releases/tag/v0.8.0
 [0.7.0]: https://github.com/iskepr/AlifExtension/releases/tag/aliflang-v0.7.0

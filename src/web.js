@@ -644,6 +644,19 @@ function codeOccurrences(document) {
 	return occurrencesInText(document.getText());
 }
 
+// المدى ده كود فعلًا؟ النصوص والتعليقات بتتقنّع، فمش بتبان في الظهورات
+function isCodeRange(document, range) {
+	if (!range) {
+		return false;
+	}
+	return codeOccurrences(document).some(
+		(occurrence) =>
+			occurrence.line === range.start.line &&
+			occurrence.start === range.start.character &&
+			occurrence.end === range.end.character
+	);
+}
+
 function locationFor(uri, occurrence) {
 	return new vscode.Location(
 		uri,
@@ -698,6 +711,7 @@ const projectIndex = {
 	files: new Map(),
 	symbols: new Map(),
 	fileNames: new Map(),
+	imports: new Map(),
 	chars: 0
 };
 const moduleCache = new Map();
@@ -781,7 +795,7 @@ function joinUri(base, part) {
 function symbolEntry(name) {
 	let entry = projectIndex.symbols.get(name);
 	if (!entry) {
-		entry = { definitions: [], references: [] };
+		entry = { definitions: [], references: [], fileKinds: new Map() };
 		projectIndex.symbols.set(name, entry);
 	}
 	return entry;
@@ -808,13 +822,24 @@ function addTextToIndex(uri, text) {
 		entry.references.push(location);
 		if (isDefinitionSite(occurrence)) {
 			entry.definitions.push(location);
+			// نوع الرمز بيتخزن لكل ملف، عشان يتعاد حسابه لما ملف يتشال أو يتفهرس تاني
+			entry.fileKinds.set(path, definitionKind(occurrence));
 			if (!entry.kind) {
-				entry.kind = definitionKind(occurrence);
+				entry.kind = entry.fileKinds.get(path);
 			}
 		}
 		names.add(occurrence.word);
 	}
 	projectIndex.fileNames.set(path, names);
+	// أسماء الاستيراد المحلية لكل ملف، عشان إعادة التسمية تعرف مين بيعتمد على الاسم
+	const imported = new Set();
+	for (const entry of parseImports(text)) {
+		const local = importedLocalName(entry);
+		if (local) {
+			imported.add(local);
+		}
+	}
+	projectIndex.imports.set(path, imported);
 }
 
 function removeFileFromIndex(path) {
@@ -829,11 +854,16 @@ function removeFileFromIndex(path) {
 		}
 		entry.definitions = entry.definitions.filter((location) => location.uri.toString() !== path);
 		entry.references = entry.references.filter((location) => location.uri.toString() !== path);
+		// النوع بيتعاد حسابه من الملفات اللي لسه فيها تعريف، ما يفضلش نوع ملف اتشال
+		entry.fileKinds.delete(path);
+		const remainingKind = entry.fileKinds.values().next();
+		entry.kind = remainingKind.done ? undefined : remainingKind.value;
 		if (!entry.definitions.length && !entry.references.length) {
 			projectIndex.symbols.delete(name);
 		}
 	}
 	projectIndex.fileNames.delete(path);
+	projectIndex.imports.delete(path);
 }
 
 async function indexFile(uri) {
@@ -1001,7 +1031,14 @@ function parseImports(text) {
 			if (!lineEndsAfter(tokens[lastIndex].index, tokens[lastIndex + 1])) {
 				continue;
 			}
-			imports.push({ kind: 'import', spec: spec.text, alias, at: positionOf(spec.index) });
+			imports.push({
+				kind: 'import',
+				spec: spec.text,
+				alias,
+				at: positionOf(spec.index),
+				start: positionOf(tokens[i].index),
+				end: positionOf(tokens[lastIndex].index + tokens[lastIndex].text.length)
+			});
 			continue;
 		}
 		if (token === 'من') {
@@ -1025,7 +1062,15 @@ function parseImports(text) {
 			if (!lineEndsAfter(tokens[lastIndex].index, tokens[lastIndex + 1])) {
 				continue;
 			}
-			imports.push({ kind: 'from', spec: spec.text, name: name.text, alias, at: positionOf(name.index) });
+			imports.push({
+				kind: 'from',
+				spec: spec.text,
+				name: name.text,
+				alias,
+				at: positionOf(name.index),
+				start: positionOf(tokens[i].index),
+				end: positionOf(tokens[lastIndex].index + tokens[lastIndex].text.length)
+			});
 		}
 	}
 	return imports;
@@ -1358,6 +1403,7 @@ function registerProjectIndex(context) {
 		projectIndex.files.clear();
 		projectIndex.symbols.clear();
 		projectIndex.fileNames.clear();
+		projectIndex.imports.clear();
 		projectIndex.chars = 0;
 		moduleCache.clear();
 		importsCache.clear();
@@ -1580,6 +1626,10 @@ function missingImportAction(document, word) {
 	if (!target) {
 		return null;
 	}
+	// الاسم مستورد في الملف أصلًا؟ يبقى مفيش استيراد تاني
+	if (importsFor(document).some((imported) => importedLocalName(imported) === word)) {
+		return null;
+	}
 	const spec = importSpecFor(document.uri, target.uri);
 	if (!spec) {
 		return null;
@@ -1595,6 +1645,7 @@ function missingImportAction(document, word) {
 // إجراءات سريعة: شيل الاستيرادات اللي الاسم بتاعها مش مستخدم في الملف
 function unusedImportActions(document) {
 	const occurrences = codeOccurrences(document);
+	const lines = document.getText().split(/\r?\n/);
 	const actions = [];
 	for (const entry of importsFor(document)) {
 		const local = importedLocalName(entry);
@@ -1610,41 +1661,75 @@ function unusedImportActions(document) {
 			`شيل الاستيراد غير المستخدم: ${local}`,
 			vscode.CodeActionKind.QuickFix
 		);
+		const first = entry.start ? entry.start.line : line;
+		const last = entry.end ? entry.end.line : line;
 		action.edit = new vscode.WorkspaceEdit();
-		action.edit.delete(document.uri, new vscode.Range(line, 0, line + 1, 0));
+		if (last >= lines.length - 1) {
+			action.edit.delete(document.uri, new vscode.Range(first, 0, last, lines[last].length));
+		} else {
+			action.edit.delete(document.uri, new vscode.Range(first, 0, last + 1, 0));
+		}
 		actions.push(action);
 	}
 	return actions;
 }
 
-// إجراء: رتّب سطور الاستيراد اللي في أول الملف
+// إجراء: رتّب الاستيرادات اللي في أول الملف، من مدى الاستيراد نفسه مش من سطر واحد
 function organizeImportsAction(document) {
 	const lines = document.getText().split(/\r?\n/);
-	const importLines = [];
-	for (let i = 0; i < lines.length; i++) {
-		const masked = maskCode(lines[i]).trim();
-		if (!masked) {
-			continue;
-		}
-		if (/^(استورد|من)(\s|$)/.test(masked)) {
-			importLines.push(i);
-			continue;
-		}
-		break;
-	}
-	if (importLines.length < 2) {
+	const imports = parseImports(document.getText()).filter((entry) => entry.start && entry.end);
+	if (imports.length < 2) {
 		return null;
 	}
-	const current = importLines.map((line) => lines[line]);
-	const sorted = current.slice().sort((a, b) => a.localeCompare(b, 'ar'));
-	if (sorted.every((line, index) => line === current[index])) {
+	// كل حاجة قبل أول استيراد لازم تكون فاضية، وكل استيراد لازم يبدأ سطر لوحده
+	const first = imports[0].start.line;
+	for (let i = 0; i < first; i++) {
+		if (maskCode(lines[i]).trim()) {
+			return null;
+		}
+	}
+	const blocks = [];
+	for (const entry of imports) {
+		const previous = blocks[blocks.length - 1];
+		if (previous && entry.start.line <= previous.last) {
+			return null;
+		}
+		blocks.push({
+			first: entry.start.line,
+			last: entry.end.line,
+			text: lines.slice(entry.start.line, entry.end.line + 1).join('\n')
+		});
+	}
+	// التعليقات بين الاستيرادات حدود، فمفيش ترتيب بيعديها
+	const groups = [];
+	for (const block of blocks) {
+		const group = groups[groups.length - 1];
+		if (group && block.first === group[group.length - 1].last + 1) {
+			group.push(block);
+		} else {
+			groups.push([block]);
+		}
+	}
+	let changed = false;
+	const ordered = [];
+	for (const group of groups) {
+		const sorted = group.slice().sort((a, b) => a.text.localeCompare(b.text, 'ar'));
+		if (sorted.some((block, index) => block.text !== group[index].text)) {
+			changed = true;
+		}
+		ordered.push(...sorted);
+	}
+	if (!changed) {
 		return null;
 	}
+	const last = blocks[blocks.length - 1].last;
 	const action = new vscode.CodeAction('رتّب الاستيرادات', vscode.CodeActionKind.SourceOrganizeImports);
 	action.edit = new vscode.WorkspaceEdit();
-	importLines.forEach((line, index) => {
-		action.edit.replace(document.uri, new vscode.Range(line, 0, line, lines[line].length), sorted[index]);
-	});
+	action.edit.replace(
+		document.uri,
+		new vscode.Range(first, 0, last, lines[last].length),
+		ordered.map((block) => block.text).join('\n')
+	);
 	return action;
 }
 
@@ -1658,7 +1743,7 @@ function registerCodeActionsProvider() {
 					refreshDocument(document);
 					const actions = [];
 					const wordRange = document.getWordRangeAtPosition(range.start, WORD_AT_POSITION);
-					if (wordRange) {
+					if (wordRange && isCodeRange(document, wordRange)) {
 						const word = document.getText(wordRange);
 						const entry = projectIndex.symbols.get(word);
 						const self = document.uri.toString();
@@ -1707,7 +1792,8 @@ function registerRenameProvider() {
 				return null;
 			}
 			const word = document.getText(wordRange);
-			if (!word || isBuiltinModule(word)) {
+			// كلمة محجوزة أو كلمة جوه نص أو تعليق: مفيش تسمية من الأصل
+			if (!word || isBuiltinModule(word) || isReservedName(word) || !isCodeRange(document, wordRange)) {
 				return null;
 			}
 			return { range: wordRange, placeholder: word };
@@ -1722,7 +1808,7 @@ function registerRenameProvider() {
 			if (!NAME_PATTERN.test(target) || isReservedName(target)) {
 				return null;
 			}
-			if (isBuiltinModule(word)) {
+			if (isBuiltinModule(word) || isReservedName(word) || !isCodeRange(document, wordRange)) {
 				return null;
 			}
 			try {
@@ -1732,7 +1818,20 @@ function registerRenameProvider() {
 				if (!entry || !entry.definitions.length) {
 					return null;
 				}
-				const locations = projectReferences(word);
+				const self = document.uri.toString();
+				const home = entry.definitions.find((location) => location.uri.toString() === self);
+				const definingPath = (home || entry.definitions[0]).uri.toString();
+				// الاسم اللي بيتغير هو بتاع تعريف الملف ده، والملفات اللي بتستورده بس.
+				// ملف تاني فيه نفس الاسم بتعريفه الخاص مالوش علاقة.
+				const related = new Set([definingPath]);
+				for (const [path, imported] of projectIndex.imports) {
+					if (imported.has(word)) {
+						related.add(path);
+					}
+				}
+				const locations = projectReferences(word).filter((location) =>
+					related.has(location.uri.toString())
+				);
 				if (!locations.length) {
 					return null;
 				}
@@ -1757,6 +1856,12 @@ function registerWorkspaceSymbolProvider() {
 		async provideWorkspaceSymbols(query) {
 			try {
 				await ensureProjectIndex();
+				// الملفات المفتوحة اللي فيها تعديلات لسه ما اتحفظتش لازم تتحدّث في الفهرس
+				for (const open of vscode.workspace.textDocuments || []) {
+					if (open.languageId === 'alif' && isAlifUri(open.uri)) {
+						refreshDocument(open);
+					}
+				}
 				const text = String(query || '').trim();
 				const results = [];
 				for (const [name, entry] of projectIndex.symbols) {
@@ -1794,7 +1899,8 @@ function registerDocumentHighlightProvider() {
 				return [];
 			}
 			const word = document.getText(wordRange);
-			if (!word) {
+			// الكلمة اللي تحت المؤشر لازم تكون كود، مش جوه نص ولا تعليق
+			if (!word || !isCodeRange(document, wordRange)) {
 				return [];
 			}
 			try {

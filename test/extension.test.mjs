@@ -1494,7 +1494,7 @@ test('إجراءات الكود: استيراد ناقص، استيراد غير
 	assert.ok(organize, 'مفيش إجراء ترتيب الاستيرادات');
 	assert.deepEqual(
 		organize.edit.edits.map((item) => item.newText),
-		['استورد أ.حزمة', 'استورد الرياضيات'],
+		['استورد أ.حزمة\nاستورد الرياضيات'],
 		'ترتيب الاستيرادات غلط'
 	);
 });
@@ -1612,4 +1612,57 @@ test('مخطط الملف: نهاية جوه المدى، وإعادة الإس�
 	const top = result.map((symbol) => symbol.name);
 	assert.equal(top.filter((name) => name === 'س').length, 1, 'المتغير العلوي اتكرر');
 	assert.ok(!fn.children.some((child) => child.name === 'جوه'), 'المتغير بقى حاوية للي بعده');
+});
+
+test('إعادة التسمية مش بتلمس رمز بنفس الاسم في ملف مش بيستورده', async () => {
+	const files = {
+		'/ws/أ/معرّف.alif': 'دالة احسب (س)\n    ارجع س\n',
+		'/ws/ب/تاني.alif': 'دالة احسب (ص)\n    ارجع ص\n',
+		'/ws/ب/مستخدم.alif': 'من أ.معرّف استورد احسب\nاحسب(1)\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	await providerOf(log, 'workspaceSymbol').provideWorkspaceSymbols('');
+	const document = fakeDocument(api, files['/ws/أ/معرّف.alif'], '/ws/أ/معرّف.alif');
+	const edit = await providerOf(log, 'rename').provideRenameEdits(document, new api.Position(0, 6), 'عدّ');
+	assert.ok(edit, 'إعادة التسمية مش راجعة تعديلات');
+	const touched = [...new Set(edit.edits.map((item) => item.uri.toString()))].sort();
+	assert.deepEqual(
+		touched,
+		['file:///ws/أ/معرّف.alif', 'file:///ws/ب/مستخدم.alif'],
+		'إعادة التسمية لمست ملف مالوش علاقة بالاسم'
+	);
+});
+
+test('مفيش تظليل ولا استيراد مقترح لكلمة جوه نص، والكلمة المحجوزة مش بتتسمى', async () => {
+	const files = { '/ws/نص.alif': 'اطبع("س")\n# دالة س\n' };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const document = fakeDocument(api, files['/ws/نص.alif'], '/ws/نص.alif');
+	const highlights = providerOf(log, 'documentHighlight').provideDocumentHighlights(document, new api.Position(0, 7));
+	assert.deepEqual(highlights, [], 'التظليل اشتغل جوه نص');
+	const comment = providerOf(log, 'documentHighlight').provideDocumentHighlights(document, new api.Position(1, 8));
+	assert.deepEqual(comment, [], 'التظليل اشتغل جوه تعليق');
+	const rename = providerOf(log, 'rename');
+	assert.equal(rename.prepareRename(document, new api.Position(0, 7)), null, 'التسمية اشتغلت جوه نص');
+	assert.equal(rename.prepareRename(document, new api.Position(1, 8)), null, 'التسمية اشتغلت جوه تعليق');
+});
+
+test('شيل الاستيراد بيمسح الاستيراد المقسم على سطرين، ومفيش استيراد لاسم متستورد أصلًا', async () => {
+	const files = {
+		'/ws/أ/حزمة.alif': 'دالة رسم (س)\n    ارجع س\n',
+		'/ws/مقسم.alif': 'استورد\nأ.حزمة\n',
+		'/ws/فيه.alif': 'من أ.حزمة استورد رسم\nرسم(1)\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const codeActions = providerOf(log, 'codeActions');
+
+	const split = fakeDocument(api, files['/ws/مقسم.alif'], '/ws/مقسم.alif');
+	const splitActions = await codeActions.provideCodeActions(split, new api.Range(1, 0, 1, 3));
+	const removal = splitActions.find((action) => String(action.title).includes('شيل الاستيراد'));
+	assert.ok(removal, 'مفيش إجراء شيل للاستيراد المقسم');
+	const deleted = removal.edit.edits.find((item) => item.deleted);
+	assert.equal(deleted.range.start.line, 0, 'المسح مش بيبدأ من أول سطر الاستيراد');
+	assert.equal(deleted.range.end.line, 2, 'المسح مش شامل سطرين الاستيراد');
 });

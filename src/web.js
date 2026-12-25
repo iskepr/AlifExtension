@@ -436,7 +436,51 @@ function registerAutoImport(context) {
 
 // ---------- التعريف والمراجع ----------
 
-// بيمسح النصوص والتعليقات من السطر بمسافات، عشان الفهرسة تفضل بنفس الأعمدة
+// بيمسح النصوص والتعليقات من السطر بمسافات، عشان الفهرسة تفضل بنفس الأعمدة.
+// النص المنسّق `م"..."` استثناء: تعبيرات `{...}` جواه شفرة ألف، فبتفضل مكشوفة للفهرسة.
+function maskString(line, chars, start, quote, interpolated) {
+	let cursor = start + 1;
+	let depth = 0;
+	while (cursor < line.length) {
+		const ch = line[cursor];
+		if (ch === '\\') {
+			chars[cursor] = ' ';
+			if (cursor + 1 < line.length) {
+				chars[cursor + 1] = ' ';
+			}
+			cursor += 2;
+			continue;
+		}
+		if (interpolated && ch === '{') {
+			depth++;
+			cursor++;
+			continue;
+		}
+		if (interpolated && ch === '}' && depth > 0) {
+			depth--;
+			cursor++;
+			continue;
+		}
+		if (depth > 0) {
+			// جوه تعبير: الشفرة تفضل زي ما هي، بس أي نص جواه بيتحجب
+			if (ch === '"' || ch === "'") {
+				chars[cursor] = ' ';
+				cursor = maskString(line, chars, cursor, ch, false);
+				continue;
+			}
+			cursor++;
+			continue;
+		}
+		if (ch === quote) {
+			chars[cursor] = ' ';
+			return cursor + 1;
+		}
+		chars[cursor] = ' ';
+		cursor++;
+	}
+	return cursor;
+}
+
 function maskCode(line) {
 	const chars = line.split('');
 	let index = 0;
@@ -449,35 +493,17 @@ function maskCode(line) {
 			break;
 		}
 		// النص المنسّق بيفتح بـم قبل علامة التنصيص
-		const quoteAt = ch === 'م' && line[index + 1] === '"' ? index + 1 : ch === '"' || ch === "'" ? index : -1;
+		const formatted = ch === 'م' && line[index + 1] === '"';
+		const quoteAt = formatted ? index + 1 : ch === '"' || ch === "'" ? index : -1;
 		if (quoteAt === -1) {
 			index++;
 			continue;
 		}
-		const quote = line[quoteAt];
 		chars[index] = ' ';
 		if (quoteAt !== index) {
 			chars[quoteAt] = ' ';
 		}
-		let cursor = quoteAt + 1;
-		while (cursor < line.length) {
-			if (line[cursor] === '\\') {
-				chars[cursor] = ' ';
-				if (cursor + 1 < line.length) {
-					chars[cursor + 1] = ' ';
-				}
-				cursor += 2;
-				continue;
-			}
-			if (line[cursor] === quote) {
-				chars[cursor] = ' ';
-				cursor++;
-				break;
-			}
-			chars[cursor] = ' ';
-			cursor++;
-		}
-		index = cursor;
+		index = maskString(line, chars, quoteAt, line[quoteAt], formatted);
 	}
 	return chars.join('');
 }
@@ -532,7 +558,7 @@ function isDefinitionSite(occurrence) {
 		return true;
 	}
 	// معاملات الدالة في سطر تعريفها
-	if (/^\s*دالة\b/.test(masked) && isInsideFunctionParams(masked, start)) {
+	if (/^\s*دالة(?=\s|\()/.test(masked) && isInsideFunctionParams(masked, start)) {
 		return true;
 	}
 	// إسناد مباشر: س = ... (مش == ولا عملية مركبة زي +=)
@@ -541,8 +567,9 @@ function isDefinitionSite(occurrence) {
 
 // ---------- فهرس المشروع المقلوب ----------
 
-const PROJECT_GLOB = '**/*.{alif,الف}';
+const PROJECT_GLOB = '**/*.{alif,الف,aliflib}';
 const PROJECT_EXCLUDE = '**/{node_modules,.git,dist,out}/**';
+const PROJECT_SUFFIXES = ['.alif', '.الف', '.aliflib'];
 const PROJECT_MAX_FILES = 2000;
 const PROJECT_MAX_FILE_CHARS = 512 * 1024;
 const PROJECT_MAX_TOTAL_CHARS = 16 * 1024 * 1024;
@@ -568,7 +595,14 @@ function uriDir(uri) {
 	return uri.with({ path: cut <= 0 ? '/' : path.slice(0, cut) });
 }
 
-function workspaceRootUri() {
+function workspaceRootUri(fromUri) {
+	// في مساحة متعددة الجذور، الجذر هو مجلد الملف نفسه مش أول جذر
+	if (fromUri && typeof vscode.workspace.getWorkspaceFolder === 'function') {
+		const folder = vscode.workspace.getWorkspaceFolder(fromUri);
+		if (folder && folder.uri) {
+			return folder.uri;
+		}
+	}
 	const folders = vscode.workspace.workspaceFolders;
 	if (folders && folders.length && folders[0] && folders[0].uri) {
 		return folders[0].uri;
@@ -781,7 +815,7 @@ function resolveSpecBase(fromUri, spec) {
 		}
 	} else {
 		parts = text.split('.').filter(Boolean);
-		base = workspaceRootUri() || uriDir(fromUri);
+		base = workspaceRootUri(fromUri) || uriDir(fromUri);
 	}
 	if (!base) {
 		return null;
@@ -805,7 +839,7 @@ async function resolveModuleFile(fromUri, spec) {
 	if (!base) {
 		return null;
 	}
-	for (const suffix of ['.alif', '.الف']) {
+	for (const suffix of PROJECT_SUFFIXES) {
 		const candidate = base.with({ path: base.path + suffix });
 		if (await safeStat(candidate)) {
 			return candidate;
@@ -820,7 +854,7 @@ async function resolveImportedFile(fromUri, spec, name) {
 	}
 	const base = resolveSpecBase(fromUri, spec);
 	if (base) {
-		for (const suffix of ['.alif', '.الف']) {
+		for (const suffix of PROJECT_SUFFIXES) {
 			const candidate = base.with({ path: base.path + '/' + name + suffix });
 			if (await safeStat(candidate)) {
 				return candidate;
@@ -856,7 +890,7 @@ async function importedTarget(document, word) {
 			return null;
 		}
 		const name = entry.kind === 'from' && entry.name !== '*' ? entry.name : lastSegmentOfSpec(entry.spec);
-		return { uri, name };
+		return { uri, name, moduleOnly: entry.kind !== 'from' || entry.name === '*' };
 	}
 	return null;
 }
@@ -871,8 +905,12 @@ function projectDefinition(document, word, imported) {
 				return inTarget;
 			}
 		}
-		// الاسم مش معرّف جوه الملف الهدف: نروح لأول الملف
-		return new vscode.Location(imported.uri, new vscode.Range(0, 0, 0, 0));
+		// استيراد حزمة كاملة: التعريف هو الحزمة نفسها، فأول الملف مقبول.
+		// أما `من ... استورد اسم` فالاسم مش معرّف جوه الملف الهدف، ومنخترعش تعريف.
+		if (imported.moduleOnly) {
+			return new vscode.Location(imported.uri, new vscode.Range(0, 0, 0, 0));
+		}
+		return undefined;
 	}
 	const entry = projectIndex.symbols.get(word);
 	if (!entry || !entry.definitions.length) {
@@ -889,6 +927,11 @@ function projectReferences(word) {
 
 // ---------- تحديث الفهرس تدريجيًا ----------
 
+function isAlifUri(uri) {
+	const path = String((uri && (uri.path || uri.fsPath)) || '').toLowerCase();
+	return PROJECT_SUFFIXES.some((suffix) => path.endsWith(suffix.toLowerCase()));
+}
+
 function registerProjectIndex(context) {
 	const reindex = (uri) => {
 		indexFile(uri).catch(() => {});
@@ -899,7 +942,18 @@ function registerProjectIndex(context) {
 		projectIndex.files.delete(path);
 		moduleCache.clear();
 	};
+	const resetIndex = () => {
+		projectIndex.built = false;
+		projectIndex.loading = null;
+		projectIndex.files.clear();
+		projectIndex.symbols.clear();
+		projectIndex.fileNames.clear();
+		projectIndex.chars = 0;
+		moduleCache.clear();
+		importsCache.clear();
+	};
 	context.subscriptions.push(
+		vscode.workspace.onDidChangeWorkspaceFolders(() => resetIndex()),
 		vscode.workspace.onDidSaveTextDocument((document) => {
 			if (!projectIndex.built || document.languageId !== 'alif') {
 				return;
@@ -918,7 +972,9 @@ function registerProjectIndex(context) {
 		vscode.workspace.onDidCreateFiles((event) => {
 			moduleCache.clear();
 			for (const uri of (event && event.files) || []) {
-				reindex(uri);
+				if (isAlifUri(uri)) {
+					reindex(uri);
+				}
 			}
 		}),
 		vscode.workspace.onDidDeleteFiles((event) => {
@@ -932,7 +988,7 @@ function registerProjectIndex(context) {
 				if (file && file.oldUri) {
 					forget(file.oldUri);
 				}
-				if (file && file.newUri) {
+				if (file && file.newUri && isAlifUri(file.newUri)) {
 					reindex(file.newUri);
 				}
 			}
@@ -1303,6 +1359,13 @@ function finishRun(output, notice, exitCode) {
 
 // البروتوكول مالوش أمر إيقاف، فالإيقاف عندنا معناه نقفل الاتصال بس
 function stopRun() {
+	// على الديسكتوب: قفل الطرفية بيوقف المفسّر المحلي
+	if (terminal) {
+		terminal.dispose();
+		terminal = null;
+		vscode.window.showInformationMessage('اتقفلت طرفية التشغيل، والمفسّر وقف.');
+		return;
+	}
 	const output = playgroundChannel();
 	if (!playgroundBusy) {
 		vscode.window.showInformationMessage('مفيش برنامج شغال دلوقتي.');

@@ -333,13 +333,24 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 			this.readyState = 3;
 		}
 	}
+	const sockets = [];
+	class RecordingSocket extends FakeSocket {
+		constructor() {
+			super();
+			sockets.push(this);
+		}
+	}
 	const realSocket = globalThis.WebSocket;
-	globalThis.WebSocket = FakeSocket;
+	globalThis.WebSocket = RecordingSocket;
 	try {
 		await webCommand('alif.runCode')();
 	} finally {
 		globalThis.WebSocket = realSocket;
 	}
+	assert.equal(sockets.length, 1, 'الإضافة عملت أكتر من اتصال واحد');
+	const frame = JSON.parse(sockets[0].sent[0] || '{}');
+	assert.equal(frame.type, 'run', 'إطار التشغيل مش من نوع run');
+	assert.equal(frame.code, 'اطبع("مرحبا")', 'نص البرنامج اللي اتبعت للسيرفر غلط');
 	assert.match(
 		web.log.statusBar[0].text,
 		/الف · سيرفر/,
@@ -357,6 +368,35 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	const lastSet = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
 	assert.equal(lastSet.items.length, 1, 'فاتحة بلوك بنقطتين مش متعرّفة عليها التشخيصات');
 
+	// اقتباس المسار حسب الشل: pwsh بيضاعف العلامة المفردة، cmd بيضاعف المزدوجة، وPOSIX بيلفّ ويكسّر
+	const tricky = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: "/tmp/it's \"x\".alif", toString: () => 'file:///tmp/it.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اطبع("مرحبا")',
+			save: async () => true,
+		},
+	};
+	const editorBeforeShellChecks = api.window.activeTextEditor;
+	api.env.uiKind = api.UIKind.Desktop;
+	api.window.activeTextEditor = tricky;
+	const sentWith = async (shell) => {
+		api.env.shell = shell;
+		await command('alif.runCode')();
+		return log.terminals[log.terminals.length - 1].sent.slice(-1)[0];
+	};
+	assert.equal(
+		await sentWith('/bin/bash'),
+		"'alif' '/tmp/it'\\''s \"x\".alif'",
+		'اقتباس POSIX غلط'
+	);
+	assert.equal(await sentWith('pwsh'), "'alif' '/tmp/it''s \"x\".alif'", 'اقتباس PowerShell غلط');
+	assert.equal(await sentWith('cmd.exe'), '"alif" "/tmp/it\'s ""x"".alif"', 'اقتباس cmd غلط');
+	api.env.shell = '/bin/bash';
+	api.window.activeTextEditor = editorBeforeShellChecks;
+
 	// المثال اللي بيتم فتحه هو نفس البرنامج اللي في src/web.js
 	await command('alif.openSample')();
 	const sample = log.opened[log.opened.length - 1];
@@ -368,6 +408,12 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 		/اطبع\("const total = 1 \+ 2;"\)/,
 		'السطر الإنجليزي لازم يكون جوه نص، مش سطر لغة'
 	);
+
+	// إيقاف التشغيل على الديسكتوب بيقفل طرفية التشغيل فعلًا
+	const terminalsBeforeStop = api.window.terminals.length;
+	await command('alif.stopRun')();
+	assert.equal(api.window.terminals.length, terminalsBeforeStop - 1, 'الإيقاف مسابش طرفية التشغيل مفتوحة');
+	assert.match(log.notices.at(-1).message, /طرفية/, 'مفيش رسالة بتقول إن الطرفية اتقفلت');
 });
 
 test('كل أمر في menus وkeybindings وactivationEvents معلن', () => {
@@ -517,6 +563,7 @@ test('التعريف والمراجع بيمشوا على المشروع وال�
 		'/ws/lib/وحدة_ص.alif': 'دالة ترحيب_بالوحدة_ص():\n    اطبع("ص")\n',
 		'/ws/lib/ص.alif': 'من .وحدة_ص استورد ترحيب_بالوحدة_ص\nمن ..وحدة_أ استورد ترحيب_بالوحدة_أ\n',
 		'/ws/الرياضيات.alif': 'دالة جيب(س):\n    ارجع س\n',
+		'/ws/مكتبة.aliflib': 'دالة مساعدة():\n    اطبع("مساعدة")\n',
 		'/ws/أ/مدمج.alif': 'استورد الرياضيات\nالرياضيات\n',
 		'/ws/أ/محلي.alif': 'س = 5\nاطبع("س = 10")  # س في تعليق\nص = س + 1\n',
 		'/ws/أ/ثالث.alif': 'من أ.حزمة استورد ترحيب\nترحيب()\n',
@@ -588,6 +635,33 @@ test('التعريف والمراجع بيمشوا على المشروع وال�
 		.map((location) => location.range.start.line);
 	assert.deepEqual(localLines, [0, 2], 'المراجع داخلة فيها نص أو تعليق');
 
+	// معامل الدالة: تعريفه في سطر تعريف الدالة نفسه
+	const params = fakeDocument(api, 'دالة تحقق(قيمة):\n    اطبع(قيمة)\n', '/ws/أ/params.alif');
+	const paramDefinition = await at(params, 1, 10);
+	assert.ok(paramDefinition, 'معامل الدالة مش معرّف');
+	assert.equal(paramDefinition.range.start.line, 0, 'تعريف المعامل مش في سطر الدالة');
+
+	// اسم جوه تعبير {..} في نص منسّق: بيتفهرس زي أي شفرة
+	const formatted = fakeDocument(api, 'س = 7\nم"القيمة {س}"\n', '/ws/أ/منسق.alif');
+	const formattedDefinition = await at(formatted, 1, 11);
+	assert.ok(formattedDefinition, 'الاسم جوه تعبير النص المنسّق مش متعرّف');
+	assert.equal(formattedDefinition.range.start.line, 0, 'تعريف الاسم جوه التعبير غلط');
+	const formattedReferences = await references.provideReferences(formatted, { line: 1, character: 11 });
+	assert.ok(
+		formattedReferences.some((location) => location.uri.fsPath === '/ws/أ/منسق.alif' && location.range.start.line === 1),
+		'ظهور الاسم جوه تعبير النص المنسّق مش في المراجع'
+	);
+
+	// ملفات .aliflib بتتفهرس وتتحل زي .alif
+	const library = fakeDocument(api, 'استورد مكتبة\nمكتبة()\n', '/ws/أ/مكتبات.alif');
+	const libraryDefinition = await at(library, 1, 1);
+	assert.ok(libraryDefinition, 'استيراد .aliflib مش متحل');
+	assert.equal(libraryDefinition.uri.fsPath, '/ws/مكتبة.aliflib', 'الملف المستورد مش .aliflib');
+
+	// من ... استورد اسم مش معرّف جوه الملف الهدف: مفيش تعريف، مش أول الملف
+	const missing = fakeDocument(api, 'من أ.حزمة استورد غير_موجود\n', '/ws/أ/ناقص.alif');
+	assert.equal(await at(missing, 0, 20), undefined, 'اسم مستورد مش معرّف رجّع تعريف وهمي');
+
 	// الأداء: بعد الفهرسة، التعريف والمراجع مش بيقروا أي ملف تاني
 	state.reads = 0;
 	state.stats = 0;
@@ -596,6 +670,18 @@ test('التعريف والمراجع بيمشوا على المشروع وال�
 	await references.provideReferences(packageDocument, { line: 0, character: 8 });
 	assert.equal(state.reads, 0, 'التعريف أو المراجع قرأوا ملفات تاني بعد الفهرسة');
 	assert.equal(state.stats, 0, 'التعريف أو المراجع عملوا stat لملفات تاني بعد الفهرسة');
+
+	// إنشاء ملف غير ألف مبيضيفش حاجة للفهرس
+	state.files['/ws/أ/ملاحظات.txt'] = 'ترحيب\n';
+	log.handlers.createFiles({ files: [api.Uri.file('/ws/أ/ملاحظات.txt')] });
+	// الفهرس بيتحدث في الخلفية، فبنستنى دورة قبل ما نسأل
+	await new Promise((resolve) => setTimeout(resolve, 30));
+	const afterCreate = await references.provideReferences(packageDocument, { line: 0, character: 8 });
+	assert.ok(
+		!afterCreate.some((location) => location.uri.fsPath === '/ws/أ/ملاحظات.txt'),
+		'ملف مش ألف دخل فهرس التعريفات'
+	);
+
 
 	// تعديل ملف: الفهرس بيتحدث من نص المستند بعد الحفظ، وظهورات الملف القديمة بتتشال
 	const editedText = 'ص = 1\n';

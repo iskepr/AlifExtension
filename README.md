@@ -1,7 +1,6 @@
 # الف: لغة برمجة عربية لـ VS Code
 
-Alif (الف) is an Arabic-first programming language. This extension adds editor support for
-`.alif` files to VS Code, on the desktop and in the browser.
+ألف لغة برمجة عربية من الأساس. الإضافة دي بتضيف دعم المحرر لملفات `.alif` في VS Code، على الديسكتوب وفي المتصفح.
 
 ![محرر VS Code مفتوح على ملف الف، الأسطر العربية من اليمين والترقيم على اليمين](imgs/screenshot.png)
 

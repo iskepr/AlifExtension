@@ -1,7 +1,7 @@
 {
   "name": "aliflang",
-  "displayName": "Alif: لغة الف (Arabic programming language)",
-  "description": "Alif (الف) language support: syntax highlighting, hover docs, completion, signature help, formatting, diagnostics, snippets, a dark theme, file icons and a right-to-left preview. لغة برمجة عربية.",
+  "displayName": "ألف: لغة البرمجة العربية",
+  "description": "دعم لغة ألف في VS Code: تلوين الشفرة، وشرح الكلمات عند المرور، وإكمال تلقائي، ومساعدة التوقيع، وتنسيق، وتشخيصات، ومقاطع كود، وثيم ليلي، وأيقونات ملفات، ومعاينة من اليمين لليسار.",
   "publisher": "skepr",
   "version": "0.9.2",
   "license": "MIT",
@@ -32,6 +32,7 @@
     "الف",
     "arabic",
     "arabic programming language",
+    "لغة برمجة عربية",
     "rtl",
     "right-to-left",
     "bidi",

@@ -299,7 +299,7 @@ test('الثيم فيه ألوان صالحة', () => {
 
 test('CHANGELOG فيه قسم للإصدار الحالي', () => {
 	const changelog = read('CHANGELOG.md');
-	assert.match(changelog, /^# Changelog/m, 'الـCHANGELOG مش ماشي على Keep a Changelog');
+	assert.match(changelog, /^# سجل التغييرات/m, 'الـCHANGELOG لازم يبدأ بعنوان عربي واحد');
 	assert.match(changelog, /^## \[Unreleased\]/m, 'مفيش قسم [Unreleased]');
 
 	const escaped = pkg.version.replace(/\./g, '\\.');

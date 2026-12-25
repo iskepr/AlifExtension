@@ -1,65 +1,46 @@
-# Developing the Alif extension
+# تطوير إضافة ألف
 
-Notes for whoever works on this folder. The listing README is `README.md`; this file is not packaged.
+ملاحظات لكل من يشتغل على المجلد ده. الـREADME اللي بيظهر في صفحة الإضافة هو `README.md`؛ الملف ده مش بيتحزم مع الإضافة.
 
-## One file, CommonJS, on purpose
+## ملف واحد، CommonJS، بالعمد
 
-`src/web.js` is a single CommonJS file and that is not a style choice. In the browser the
-extension host runs in a worker that loads the entry file like this
-(`src/vs/workbench/api/worker/extHostExtensionService.ts` in VS Code):
+`src/web.js` ملف CommonJS واحد، وده مش اختيار ذوق. في المتصفح، مضيف الإضافة بيشتغل جوه worker بيحمّل ملف البداية بالطريقة دي (في VS Code: `src/vs/workbench/api/worker/extHostExtensionService.ts`):
 
 ```js
 initFn = new Function('module', 'exports', 'require', fullSource);
 ```
 
-`require` there only resolves the built-in modules (`vscode` and a few node shims) through a
-fake module registry, and `_loadESMModule()` throws
-`ESM modules are not supported in the web worker extension host`. So a sibling-file
-`require('./hover')` fails with `Cannot load module`, and `import` does not work at all —
-the extension would sit in "Activating..." forever. Everything therefore lives in one file
-with one `require('vscode')`.
+`require` هناك ما بيعرفش غير الوحدات المدمجة (`vscode` وشوية بدائل لـnode) عن طريق سجل وحدات مزيّف، و`_loadESMModule()` بيرمي `ESM modules are not supported in the web worker extension host`. فـ`require('./hover')` لملف جنبه بيفشل بـ`Cannot load module`، و`import` مش شغال خالص — والإضافة هتفضل واقفة على «Activating...» للأبد. عشان كده كل حاجة في ملف واحد بـ`require('vscode')` واحدة.
 
-**No Node APIs.** No `child_process`, `fs`, `path`, `os`, `process`. Anything that needs a
-file goes through `vscode.workspace`. A desktop-only API is only allowed behind an
-`isWeb()` guard, and the guard has to leave the feature working on desktop and saying why
-in the browser.
+**ممنوع أي API من Node.** لا `child_process`، ولا `fs`، ولا `path`، ولا `os`، ولا `process`. أي حاجة محتاجة ملف بتمشي عن طريق `vscode.workspace`. أي API خاص بالديسكتوب مسموح بس جوه حارس `isWeb()`، والحارس لازم يخلّي الميزة شغالة على الديسكتوب وبتقول ليه مش شغالة في المتصفح.
 
-## What changed from the desktop extension
+## اللي اتغيّر عن إضافة الديسكتوب
 
-| Desktop (`main: src/extension.js`) | Here (`browser: src/web.js`) |
+| الديسكتوب (`main: src/extension.js`) | هنا (`browser: src/web.js`) |
 | --- | --- |
-| `RTL.js` appended `direction: rtl` CSS to `workbench.desktop.main.css` with `fs` and `sudo-prompt` | the RTL command toggles the editor setting `editor.rtlAutoDetect`, which this VS Code build patches in; `configurationDefaults` turns it on for `[alif]`, and `alif.previewRtl` is the answer for a stock editor |
-| `runAlif.js` spawned `alif <file>` through `child_process` | the run command opens a terminal and runs `alif <file>` on desktop; in the browser it says why it cannot |
-| hover, formatter, completions, auto-import, diagnostics | same logic, in the same file |
-| `sudo-prompt` dependency | dropped, nothing in a browser can use it |
+| `RTL.js` كان بيضيف CSS بـ`direction: rtl` لـ`workbench.desktop.main.css` عن طريق `fs` و`sudo-prompt` | أمر اتجاه النص بيقلب إعداد المحرر `editor.rtlAutoDetect`، ونسخة VS Code دي بتدعمه بالباتش؛ و`configurationDefaults` بيشغّله لـ`[alif]`، و`alif.previewRtl` هو الحل في محرر عادي |
+| `runAlif.js` كان بيشغّل `alif <file>` عن طريق `child_process` | أمر التشغيل بيفتح تيرمنال وبيشغّل `alif <file>` على الديسكتوب؛ وفي المتصفح بيقول ليه مش قادر |
+| الشرح عند المرور، والمنسّق، والإكمال، والاستيراد التلقائي، والتشخيصات | نفس المنطق، في نفس الملف |
+| الاعتماد على `sudo-prompt` | اتشال، ومفيش حاجة في المتصفح تقدر تستخدمه |
 
-Two fixes while porting:
+إصلاحان وقت النقل:
 
-- `diagnostics.js` called `checkTemplateSyntax()`, whose definition is commented out in the
-  original, so the first diagnostics run would have thrown. The call is gone.
-- `hoverProvider.js` now returns early when the cursor is not on a word, instead of calling
-  `document.getText(undefined)` and reading the whole document.
+- `diagnostics.js` كان بينادي `checkTemplateSyntax()`، وتعريفها معلّق في الأصل، فأول تشغيل للتشخيصات كان هيرمي استثناء. النداء اتشال.
+- موفّر الشرح عند المرور بقى يرجع بدري لما المؤشر مش على كلمة، بدل ما ينادي `document.getText(undefined)` ويقرا المستند كله.
 
-## Trying it
+## تجربتها
 
 ```
 npx @vscode/vsce@4.1.1 package --no-dependencies
 code --install-extension aliflang-*.vsix
 ```
 
-For the browser build the extension is bundled, not installed: it is picked up by the web
-build because the manifest has a `browser` entry.
+في نسخة المتصفح الإضافة بتتحزم مع البناء مش بتتثبّت: بناء الويب بيلقطها لأن المانيفست فيه مدخل `browser`.
 
-## Tests
+## الاختبارات
 
 ```
 node --test test/*.test.mjs
 ```
 
-The tests load `src/web.js` the way VS Code's web host does (`new Function('module',
-'exports', 'require', source)`) against a stand-in for the `vscode` module in
-`test/vscode-stub.mjs`, then check that every command, provider and contribution the manifest
-promises is actually registered. They also package nothing and touch nothing outside this
-folder, so they run on plain Node with no dependencies. `.github/workflows/extension-ci.yml`
-runs them on every change to the files the extension ships (its `paths` filter lists them),
-and `extension-release.yml` runs them again before any release.
+الاختبارات بتحمّل `src/web.js` بنفس طريقة مضيف الويب في VS Code (`new Function('module', 'exports', 'require', source)`) مع بديل لوحدة `vscode` في `test/vscode-stub.mjs`، وبعدين بتتأكد إن كل أمر وprovider ومساهمة المانيفست بيوعد بيها متسجّلة فعلًا. ومش بتغلّف حاجة ومش بتلمس حاجة بره المجلد ده، فبتشتغل على Node عادي من غير أي اعتماديات. `.github/workflows/extension-ci.yml` بيشغّلها على كل تغيير في الملفات اللي الإضافة بتشحنها (فلتر `paths` فيه بيسردها)، و`extension-release.yml` بيشغّلها تاني قبل أي إصدار.

@@ -1151,7 +1151,7 @@ test('الملف اللي بيتشحن ما فيهوش صيغة ولا API أح�
 		[/\?\?/, 'nullish coalescing', '80'],
 		[/\|\|=|&&=|\?\?=/, 'logical assignment', '85'],
 		[/\.trimStart\s*\(|\.trimEnd\s*\(/, 'String.trimStart/trimEnd', '66'],
-		[/\.at\(\s*-?\d/, 'Array.at', '92'],
+		[/\.at\s*\(/, 'Array.at', '92'],
 		[/\.replaceAll\s*\(/, 'String.replaceAll', '85'],
 		[/\.findLast(Index)?\s*\(/, 'Array.findLast/findLastIndex', '97'],
 		[/\.flat(Map)?\s*\(/, 'Array.flat/flatMap', '69'],

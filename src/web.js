@@ -1599,6 +1599,50 @@ function blockEndLine(lines, startLine) {
 	return end;
 }
 
+// الرموز الدلالية: تمييز اسم الدالة والصنف والمتغيّر في التلوين
+const SEMANTIC_TOKEN_TYPES = ['function', 'class', 'variable'];
+
+function semanticTokensOf(document) {
+	const lines = document.getText().split(/\r?\n/);
+	const raw = [];
+	for (let i = 0; i < lines.length; i++) {
+		const masked = maskCode(lines[i]);
+		if (!masked.trim()) {
+			continue;
+		}
+		const block = /^\s*(دالة|صنف)\s+([^\s(:]+)/.exec(masked);
+		if (block) {
+			const start = masked.indexOf(block[2], block.index + block[1].length);
+			raw.push({ line: i, start, length: block[2].length, type: block[1] === 'دالة' ? 0 : 1 });
+			continue;
+		}
+		const assign = /^\s*([\u0600-\u06FFa-zA-Z_][\u0600-\u06FFa-zA-Z0-9_]*)\s*=(?!=)/.exec(masked);
+		if (assign) {
+			const start = masked.indexOf(assign[1]);
+			raw.push({ line: i, start, length: assign[1].length, type: 2 });
+		}
+	}
+	raw.sort((first, second) => first.line - second.line || first.start - second.start);
+	const data = [];
+	let previousLine = 0;
+	let previousStart = 0;
+	for (const token of raw) {
+		const deltaLine = token.line - previousLine;
+		const deltaStart = deltaLine === 0 ? token.start - previousStart : token.start;
+		data.push(deltaLine, deltaStart, token.length, token.type, 0);
+		previousLine = token.line;
+		previousStart = token.start;
+	}
+	return new vscode.SemanticTokens(new Uint32Array(data));
+}
+
+function registerSemanticTokensProvider() {
+	const legend = new vscode.SemanticTokensLegend(SEMANTIC_TOKEN_TYPES, []);
+	return vscode.languages.registerDocumentSemanticTokensProvider('alif', {
+		provideDocumentSemanticTokens: (document) => semanticTokensOf(document)
+	}, legend);
+}
+
 // طي البلوكات: الدالة والصنف والشرط والحلقة، وتعليقات متتالية
 function foldingRangesOf(document) {
 	const lines = document.getText().split(/\r?\n/);
@@ -3335,6 +3379,14 @@ function activate(context) {
 	}
 	if (typeof vscode.languages.registerDocumentHighlightProvider === 'function') {
 		context.subscriptions.push(registerDocumentHighlightProvider());
+	}
+	// الرموز الدلالية اتضافت في 1.44: بتتسجل بس لو موجودة
+	if (
+		typeof vscode.languages.registerDocumentSemanticTokensProvider === 'function' &&
+		typeof vscode.SemanticTokens === 'function' &&
+		typeof vscode.SemanticTokensLegend === 'function'
+	) {
+		context.subscriptions.push(registerSemanticTokensProvider());
 	}
 	if (typeof vscode.languages.registerFoldingRangeProvider === 'function') {
 		context.subscriptions.push(registerFoldingRangeProvider());

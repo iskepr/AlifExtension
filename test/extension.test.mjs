@@ -1266,6 +1266,7 @@ test('خط الأساس: كل أمر في المانيفست متسجل، ومف
 			'onTypeFormatting',
 			'references',
 			'rename',
+			'semanticTokens',
 			'signatureHelp',
 			'workspaceSymbol'
 		],
@@ -1309,6 +1310,35 @@ test('ربط التشخيص بالوثائق: كل تشخيص له كود ولي
 		assert.match(item.codeDescription.href, /^https:\/\/aliflang\.org\/docs\//, 'لينك الوثائق غلط');
 	}
 	assert.equal(items[0].code, 'unused-import', 'كود الاستيراد غير المستخدم غلط');
+});
+
+test('الرموز الدلالية: اسم الدالة والصنف والمتغيّر بأنواعهم', () => {
+	const { log, api } = activate();
+	const entry = log.providers.find((item) => item.kind === 'semanticTokens');
+	assert.ok(entry, 'الرموز الدلالية مش متسجلة');
+	assert.deepEqual(entry.legend.tokenTypes, ['function', 'class', 'variable'], 'أنواع الرموز الدلالية غلط');
+
+	const text = ['س = 5', 'دالة جمع(ا):', '\tارجع ا', 'صنف شخص:', '\tعام الاسم'].join('\n');
+	const document = fakeDocument(api, text, '/ws/دلالي.alif');
+	const tokens = entry.provider.provideDocumentSemanticTokens(document);
+	const data = Array.from(tokens.data);
+	const decoded = [];
+	let line = 0;
+	let start = 0;
+	for (let i = 0; i < data.length; i += 5) {
+		line += data[i];
+		start = data[i] === 0 ? start + data[i + 1] : data[i + 1];
+		decoded.push({ line, start, length: data[i + 2], type: data[i + 3] });
+	}
+	assert.deepEqual(
+		decoded,
+		[
+			{ line: 0, start: 0, length: 1, type: 2 },
+			{ line: 1, start: 5, length: 3, type: 0 },
+			{ line: 3, start: 4, length: 3, type: 1 },
+		],
+		'الرموز الدلالية مش مطابقة للمتوقع'
+	);
 });
 
 test('قالب ملف جديد: الأمر بيفتح ملف ألف فيه استيراد ودالة رئيسية', async () => {

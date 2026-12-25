@@ -237,6 +237,17 @@ export function createVscode() {
 		},
 
 		FoldingRangeKind: { Comment: 'comment', Imports: 'imports', Region: 'region' },
+	SemanticTokens: class SemanticTokens {
+		constructor(data) {
+			this.data = data;
+		}
+	},
+	SemanticTokensLegend: class SemanticTokensLegend {
+		constructor(tokenTypes, tokenModifiers) {
+			this.tokenTypes = tokenTypes;
+			this.tokenModifiers = tokenModifiers;
+		}
+	},
 	languages: {
 			registerHoverProvider: (selector, provider) => {
 				log.providers.push({ kind: 'hover', selector, provider });
@@ -280,6 +291,10 @@ export function createVscode() {
 			},
 			registerDocumentSymbolProvider: (selector, provider) => {
 				log.providers.push({ kind: 'documentSymbol', selector, provider });
+				return disposable();
+			},
+			registerDocumentSemanticTokensProvider: (selector, provider, legend) => {
+				log.providers.push({ kind: 'semanticTokens', selector, provider, legend });
 				return disposable();
 			},
 			registerFoldingRangeProvider: (selector, provider) => {

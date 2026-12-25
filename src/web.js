@@ -828,12 +828,19 @@ function parseImports(text) {
 		lineStarts.push(offset);
 		offset += line.length + 1;
 	}
+	// بحث ثنائي على بدايات الأسطر، فحساب الموضع مش بيكبر مع عدد الأسطر
 	const lineOf = (index) => {
-		let line = 0;
-		while (line + 1 < lineStarts.length && lineStarts[line + 1] <= index) {
-			line++;
+		let low = 0;
+		let high = lineStarts.length - 1;
+		while (low < high) {
+			const middle = (low + high + 1) >> 1;
+			if (lineStarts[middle] <= index) {
+				low = middle;
+			} else {
+				high = middle - 1;
+			}
 		}
-		return line;
+		return low;
 	};
 	const positionOf = (index) => {
 		const line = lineOf(index);

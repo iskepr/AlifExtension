@@ -953,16 +953,24 @@ test('الوحدة المدمجة في الـC بترجع لسطر الاستي�
 	};
 	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
 	const nodeModules = { child_process: fakeChild, path: nodePath, fs: nodeFs };
+	let libraryState = null;
 	const { log, api } = activate(nodeModules, (vscodeApi) => {
 		const state = fakeWorkspace(vscodeApi, files);
 		vscodeApi.workspace.findFiles = async () =>
 			Object.keys(state.files).filter((path) => path.startsWith('/ws'));
 		const realStat = vscodeApi.workspace.fs.stat;
+		const realRead = vscodeApi.workspace.fs.readFile;
 		state.libraryStats = 0;
+		state.libraryReads = 0;
 		vscodeApi.workspace.fs.stat = async (uri) => {
 			if (String(uri.fsPath).includes('library')) state.libraryStats += 1;
 			return realStat(uri);
 		};
+		vscodeApi.workspace.fs.readFile = async (uri) => {
+			if (String(uri.fsPath).includes('library')) state.libraryReads += 1;
+			return realRead(uri);
+		};
+		libraryState = state;
 		return state;
 	});
 	log.configuration = { interpreterPath: executable };
@@ -975,6 +983,8 @@ test('الوحدة المدمجة في الـC بترجع لسطر الاستي�
 	assert.ok(location, 'الوحدة المدمجة مش معرّفة');
 	assert.equal(location.uri.fsPath, '/ws/أ/وقت.alif', 'الوحدة المدمجة راحت لملف');
 	assert.equal(location.range.start.line, 0, 'البديل مش سطر الاستيراد');
+	assert.equal(libraryState.libraryStats, 0, 'الوحدة المدمجة عملت stat على مجلد library');
+	assert.equal(libraryState.libraryReads, 0, 'الوحدة المدمجة قرأت ملف من مجلد library');
 });
 
 test('ملف CRLF: موضع التعريف بيتحسب صح', async () => {
@@ -1049,4 +1059,27 @@ test('alif.interpreterPath بصيغة alif.exe بيلاقي مجلد library', a
 	} finally {
 		process.env.PATH = realPath;
 	}
+});
+
+test('ملف كبير باستيرادات كتير: المواضع صح ومفيش إعادة قراءة', async () => {
+	const lines = [];
+	for (let i = 0; i < 400; i++) {
+		lines.push('س' + i + ' = ' + i);
+		lines.push('استورد العشوائي');
+	}
+	lines.push('استورد التبادل');
+	lines.push('التبادل()');
+	const text = lines.join('\n') + '\n';
+	const files = { '/ws/كبير.alif': text };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	api.env.uiKind = api.UIKind.Desktop;
+
+	const definition = providerOf(log, 'definition');
+	const document = fakeDocument(api, text, '/ws/كبير.alif');
+	const location = await definition.provideDefinition(document, { line: lines.length - 1, character: 2 });
+	assert.ok(location, 'المكتبة المدمجة مش معرّفة في ملف كبير');
+	// آخر استيراد قبل سطر الاستخدام
+	assert.equal(location.range.start.line, lines.length - 2, 'سطر الاستيراد في الملف الكبير غلط');
+	assert.equal(location.range.start.character, 7, 'عمود الاستيراد في الملف الكبير غلط');
 });

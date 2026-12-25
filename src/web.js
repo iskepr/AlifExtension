@@ -919,6 +919,117 @@ function isBuiltinModule(spec) {
 	return text.indexOf('.') === -1 && BUILTIN_MODULES.indexOf(text) !== -1;
 }
 
+// امتدادات ملفات المكتبات المدمجة، بالترتيب اللي بنجرب بيه
+const BUILTIN_SUFFIXES = ['.aliflib', '.alif', '.الف', ''];
+
+// كاش مجلد المكتبات المدمجة: بيتحسب مرة لكل قيمة alif.interpreterPath
+let builtinLibraryCache = { interpreter: null, dir: null, files: new Map() };
+
+function clearBuiltinLibraryCache() {
+	builtinLibraryCache = { interpreter: null, dir: null, files: new Map() };
+}
+
+function nodeModule(name) {
+	try {
+		return require(name);
+	} catch (error) {
+		return null;
+	}
+}
+
+// مسار المفسّر الفعلي: المسار المظبوط زي ما هو، والاسم المجرد بيتدوّر عليه في PATH
+function interpreterExecutablePath(setting) {
+	const nodePath = nodeModule('path');
+	const nodeFs = nodeModule('fs');
+	if (!nodePath || !nodeFs) {
+		return null;
+	}
+	if (nodePath.isAbsolute(setting) || /[\\/]/.test(setting)) {
+		return setting;
+	}
+	const parts = String(process.env.PATH || '').split(nodePath.delimiter).filter(Boolean);
+	const extensions =
+		process.platform === 'win32'
+			? String(process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)
+			: [''];
+	for (const part of parts) {
+		for (const extension of extensions) {
+			const candidate = nodePath.join(part, setting + extension);
+			try {
+				if (nodeFs.existsSync(candidate) && nodeFs.statSync(candidate).isFile()) {
+					return candidate;
+				}
+			} catch (error) {
+				// مسار مش مقروء: نكمل اللي بعده
+			}
+		}
+	}
+	return null;
+}
+
+// مجلد المكتبات المدمجة جنب المفسّر (dirname/alif + /library)، أو null لو مش موجود
+function builtinLibraryDir() {
+	const setting = String(vscode.workspace.getConfiguration('alif').get('interpreterPath', 'alif') || 'alif');
+	if (builtinLibraryCache.interpreter === setting) {
+		return builtinLibraryCache.dir;
+	}
+	builtinLibraryCache = { interpreter: setting, dir: null, files: new Map() };
+	const nodePath = nodeModule('path');
+	const nodeFs = nodeModule('fs');
+	const executable = interpreterExecutablePath(setting);
+	if (!nodePath || !nodeFs || !executable) {
+		return null;
+	}
+	try {
+		const candidate = nodePath.join(nodePath.dirname(executable), 'library');
+		if (nodeFs.existsSync(candidate) && nodeFs.statSync(candidate).isDirectory()) {
+			builtinLibraryCache.dir = candidate;
+		}
+	} catch (error) {
+		builtinLibraryCache.dir = null;
+	}
+	return builtinLibraryCache.dir;
+}
+
+// ملف المكتبة المدمجة: بنجرب الامتدادات بالترتيب، والنتيجة بتتخزن حتى لو مكانش موجود
+async function builtinLibraryUri(name) {
+	if (isWeb()) {
+		return null;
+	}
+	const dir = builtinLibraryDir();
+	if (!dir) {
+		return null;
+	}
+	if (builtinLibraryCache.files.has(name)) {
+		return builtinLibraryCache.files.get(name);
+	}
+	const nodePath = nodeModule('path');
+	let found = null;
+	for (const suffix of BUILTIN_SUFFIXES) {
+		const file = nodePath ? nodePath.join(dir, name + suffix) : dir + '/' + name + suffix;
+		const candidate = vscode.Uri.file(file);
+		if (await fileExists(candidate)) {
+			found = candidate;
+			break;
+		}
+	}
+	builtinLibraryCache.files.set(name, found);
+	return found;
+}
+
+// تعريف الاسم جوه ملف مكتبة مدمجة، أو أول الملف لو الاسم مش معرّف هناك
+async function builtinDefinition(uri, name) {
+	const text = await safeRead(uri);
+	if (text !== null && name) {
+		for (const occurrence of occurrencesInText(text)) {
+			if (occurrence.word === name && isDefinitionSite(occurrence)) {
+				return locationFor(uri, occurrence);
+			}
+		}
+	}
+	return new vscode.Location(uri, new vscode.Range(0, 0, 0, 0));
+}
+
 async function resolveModuleFile(fromUri, spec) {
 	if (!spec || isBuiltinModule(spec)) {
 		return null;
@@ -970,8 +1081,16 @@ async function importedTarget(document, word) {
 		if (importedLocalName(entry) !== word) {
 			continue;
 		}
-		// مكتبة مدمجة: مفيش ملف، فالتعريف هو سطر الاستيراد نفسه
+		// مكتبة مدمجة: بنحاول نلاقي ملفها جنب المفسّر، وإلا التعريف هو سطر الاستيراد نفسه
 		if (isBuiltinModule(entry.spec)) {
+			const library = await builtinLibraryUri(entry.spec);
+			if (library) {
+				return {
+					builtinFile: library,
+					name: entry.kind === 'from' && entry.name !== '*' ? entry.name : '',
+					moduleOnly: entry.kind !== 'from' || entry.name === '*'
+				};
+			}
 			return { builtin: true, spec: entry.spec, at: entry.at || { line: 0, character: 0 } };
 		}
 		const uri =
@@ -997,6 +1116,12 @@ function importLocation(document, spec, at) {
 
 function projectDefinition(document, word, imported) {
 	if (imported) {
+		if (imported.builtinFile) {
+			if (imported.moduleOnly) {
+				return new vscode.Location(imported.builtinFile, new vscode.Range(0, 0, 0, 0));
+			}
+			return builtinDefinition(imported.builtinFile, imported.name);
+		}
 		if (imported.builtin) {
 			return importLocation(document, imported.spec, imported.at);
 		}
@@ -1773,6 +1898,7 @@ function registerStatusBar(context) {
 		vscode.window.onDidChangeActiveTextEditor(() => renderStatusBar()),
 		vscode.workspace.onDidChangeConfiguration((event) => {
 			if (event.affectsConfiguration('alif.interpreterPath')) {
+				clearBuiltinLibraryCache();
 				refreshAlifVersion();
 				renderStatusBar();
 			}

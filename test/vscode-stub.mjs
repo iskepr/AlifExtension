@@ -50,13 +50,14 @@ export function createVscode() {
 		handlers: {},
 		notices: [],
 		unknown: [],
+		configuration: {},
 	};
 
 	const event = () => disposable();
 
 	const configuration = () => ({
-		get: (_key, fallback) => fallback,
-		has: () => false,
+		get: (key, fallback) => (log.configuration && key in log.configuration ? log.configuration[key] : fallback),
+		has: (key) => !!(log.configuration && key in log.configuration),
 		inspect: () => undefined,
 		update: async () => undefined,
 	});

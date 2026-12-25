@@ -2338,8 +2338,16 @@ function argumentsInside(line, openIndex) {
 	return null;
 }
 
-function diagnosticAt(line, start, end, message) {
-	return new vscode.Diagnostic(new vscode.Range(line, start, line, end), message, vscode.DiagnosticSeverity.Warning);
+// كل تشخيص بياخد كود ثابت ولينك لصفحة الشرح في وثائق ألف
+function makeDiagnostic(range, message, severity, code) {
+	const diagnostic = new vscode.Diagnostic(range, message, severity);
+	diagnostic.code = code;
+	diagnostic.codeDescription = { href: DOCS_LINK };
+	return diagnostic;
+}
+
+function diagnosticAt(line, start, end, message, code) {
+	return makeDiagnostic(new vscode.Range(line, start, line, end), message, vscode.DiagnosticSeverity.Warning, code);
 }
 
 // تزحزح فيه مسافات وتابات مع بعض: بيخبّط البلوكات لأن العرض بيتغير من محرر لمحرر
@@ -2351,7 +2359,7 @@ function mixedIndentDiagnostics(lines) {
 		}
 		const lead = lines[i].slice(0, indentOf(lines[i]));
 		if (lead.includes(' ') && lead.includes('\t')) {
-			diagnostics.push(diagnosticAt(i, 0, lead.length, 'التزحزح فيه مسافات وتابات مع بعض، وده بيلخبط بلوكات الكود'));
+			diagnostics.push(diagnosticAt(i, 0, lead.length, 'التزحزح فيه مسافات وتابات مع بعض، وده بيلخبط بلوكات الكود', 'mixed-indentation'));
 		}
 	}
 	return diagnostics;
@@ -2385,7 +2393,7 @@ function unusedImportDiagnostics(text, lines, code) {
 			continue;
 		}
 		const line = entry.at.line;
-		diagnostics.push(diagnosticAt(line, 0, (lines[line] || '').length, `الاستيراد "${name}" مش مستخدم في الملف`));
+		diagnostics.push(diagnosticAt(line, 0, (lines[line] || '').length, `الاستيراد "${name}" مش مستخدم في الملف`, 'unused-import'));
 	}
 	return diagnostics;
 }
@@ -2405,7 +2413,7 @@ function duplicateDefinitionDiagnostics(lines, code) {
 			seen.set(key, i);
 			continue;
 		}
-		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${match[1]}" متعرّف قبل كده في نفس النطاق (سطر ${first + 1})`));
+		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${match[1]}" متعرّف قبل كده في نفس النطاق (سطر ${first + 1})`, 'duplicate-definition'));
 	}
 	return diagnostics;
 }
@@ -2451,7 +2459,7 @@ function argumentCountDiagnostics(lines, code) {
 				continue;
 			}
 			const expected = definition.min === definition.max ? `${definition.min}` : `${definition.min}–${definition.max}`;
-			diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${found[1]}" بتاخد ${expected} معامل، والنداء هنا بـ${count}`));
+			diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${found[1]}" بتاخد ${expected} معامل، والنداء هنا بـ${count}`, 'arity'));
 		}
 	}
 	return diagnostics;
@@ -2491,10 +2499,11 @@ function computeDiagnostics(document) {
 		}
 		if (indentOf(nextLine) <= indentOf(line)) {
 			diagnostics.push(
-				new vscode.Diagnostic(
+				makeDiagnostic(
 					new vscode.Range(next, 0, next, nextLine.length),
 					`السطر اللي بعد "${trimmed.split(/[\s(]/)[0]}" لازم يكون متزحزح جوه البلوك`,
-					vscode.DiagnosticSeverity.Warning
+					vscode.DiagnosticSeverity.Warning,
+					'block-indent'
 				)
 			);
 		}

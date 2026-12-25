@@ -1291,6 +1291,26 @@ test('خط الأساس: المقاطع 46، وكل مقطع له prefix وbody 
 	}
 });
 
+test('ربط التشخيص بالوثائق: كل تشخيص له كود ولينك لوثائق ألف', () => {
+	const { log } = activate();
+	const document = {
+		languageId: 'alif',
+		lineCount: 1,
+		uri: { scheme: 'file', fsPath: '/tmp/وثائق.alif', toString: () => 'file:///tmp/وثائق.alif' },
+		getText: () => 'استورد وقت',
+	};
+	log.handlers.onDidOpen(document);
+	const sets = log.diagnostics[0].sets;
+	const items = sets[sets.length - 1].items;
+	assert.ok(items.length >= 1, 'مفيش تشخيصات على الاستيراد غير المستخدم');
+	for (const item of items) {
+		assert.ok(item.code, 'تشخيص من غير كود');
+		assert.ok(item.codeDescription, 'تشخيص من غير وصف كود');
+		assert.match(item.codeDescription.href, /^https:\/\/aliflang\.org\/docs\//, 'لينك الوثائق غلط');
+	}
+	assert.equal(items[0].code, 'unused-import', 'كود الاستيراد غير المستخدم غلط');
+});
+
 test('عدّاد المشاكل في شريط الحالة: بيعدّ التحذيرات ويختفي على ملف نضيف', () => {
 	const { log, api } = activate();
 	const problems = log.statusBar[1];

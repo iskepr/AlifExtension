@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
-import { compareVersions, pickLatest, prefixList, versionOfTag } from '../scripts/version.mjs';
+import { compareVersions, isMainModule, pickLatest, prefixList, versionOfTag } from '../scripts/version.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = join(ROOT, 'scripts', 'version.mjs');
@@ -130,4 +131,55 @@ test('السكربت بيفشل لو مفيش بادئة', () => {
 	assert.throws(() =>
 		execFileSync(process.execPath, [SCRIPT, '--version', '0.8.0'], { encoding: 'utf8', stdio: 'pipe' })
 	);
+});
+
+test('compareVersions بيقارن الأرقام الكبيرة بدقة', () => {
+	assert.equal(compareVersions('9007199254740993.0.0', '9007199254740992.0.0'), 1);
+	assert.equal(compareVersions('1.0.0', '9007199254740993.0.0'), -1);
+	assert.equal(
+		compareVersions('99999999999999999999.0.0', '99999999999999999998.0.0'),
+		1
+	);
+	assert.equal(compareVersions('1.0.0-rc.9007199254740993', '1.0.0-rc.9007199254740992'), 1);
+});
+
+test('versionOfTag بيرفض التاجات المشوّهة', () => {
+	const prefixes = prefixList('v', 'aliflang-v');
+	assert.equal(versionOfTag('v999junk', prefixes), null);
+	assert.equal(versionOfTag('v1.2', prefixes), null);
+	assert.equal(versionOfTag('v1.2.3.4', prefixes), null);
+	assert.equal(versionOfTag('v-1.2.3', prefixes), null);
+	assert.equal(versionOfTag('v1.2.3-', prefixes), null);
+	assert.equal(versionOfTag('v0.8.0', prefixes), '0.8.0');
+	assert.equal(versionOfTag('v1.0.0-rc.1+build.7', prefixes), '1.0.0-rc.1+build.7');
+});
+
+test('pickLatest بيتجاهل التاج المشوّه ولو كان أعلى رقميًا', () => {
+	const prefixes = prefixList('v', 'aliflang-v');
+	const tags = ['v999junk', 'aliflang-v0.8.0', 'v1.2'];
+	assert.deepEqual(pickLatest(tags, prefixes), { tag: 'aliflang-v0.8.0', version: '0.8.0' });
+});
+
+test('isMainModule بيطابق المسار بعد تحويله لـURL', () => {
+	const url = pathToFileURL(SCRIPT).href;
+	assert.equal(isMainModule(url, SCRIPT), true);
+	assert.equal(isMainModule(url, SCRIPT + '.other'), false);
+	assert.equal(isMainModule(url, ''), false);
+});
+
+test('السكربت بيشتغل من مسار فيه مسافة وعربي', () => {
+	const base = mkdtempSync(join(tmpdir(), 'alif-ver-'));
+	const dir = join(base, 'مجلد فيه مسافة');
+	mkdirSync(dir);
+	const script = join(dir, 'version.mjs');
+	copyFileSync(SCRIPT, script);
+	const tagsFile = join(dir, 'tags.txt');
+	writeFileSync(tagsFile, 'aliflang-v0.8.0\n');
+	const out = execFileSync(
+		process.execPath,
+		[script, '--version', '0.8.0', '--prefix', 'v', '--legacy', 'aliflang-v', '--tags-file', tagsFile],
+		{ encoding: 'utf8' }
+	);
+	assert.match(out, /^latest_tag=aliflang-v0\.8\.0$/m);
+	assert.match(out, /^is_newer=false$/m);
 });

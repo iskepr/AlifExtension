@@ -1,18 +1,35 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 // حساب التاج التالي: يقرا كل التاجات الموجودة، ويشيل البادئة الحالية والبادئات القديمة،
 // ويقارن الإصدارات SemVer عشان يعرف أحدث إصدار منشور فعلًا.
 
-// يفصل إصدار SemVer إلى أرقام وبادئة ما قبل الإصدار النهائي
+// شكل الإصدار اللي بنقبله: ثلاثة أرقام، وبعدهم نسخة تجريبية أو بناء اختياري
+const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+// مقارنة رقمين صحيحين مكتوبين كنص، من غير تحويل لرقم عشان ما نفقدش دقة الأرقام الكبيرة
+function compareNumeric(a, b) {
+	const left = String(a).replace(/^0+(?=\d)/, '');
+	const right = String(b).replace(/^0+(?=\d)/, '');
+	if (left.length !== right.length) {
+		return left.length < right.length ? -1 : 1;
+	}
+	if (left === right) {
+		return 0;
+	}
+	return left < right ? -1 : 1;
+}
+
+// يفصل إصدار SemVer إلى ثلاثة أرقام وبادئة ما قبل الإصدار النهائي، والأرقام بتفضل نصوص
 export function parseVersion(version) {
 	const core = String(version).split('+')[0];
 	const dash = core.indexOf('-');
 	const main = dash === -1 ? core : core.slice(0, dash);
 	const pre = dash === -1 ? '' : core.slice(dash + 1);
-	const nums = (main.match(/\d+/g) || []).slice(0, 3).map(Number);
+	const nums = main.split('.').slice(0, 3);
 	while (nums.length < 3) {
-		nums.push(0);
+		nums.push('0');
 	}
 	return { nums, pre };
 }
@@ -22,8 +39,9 @@ export function compareVersions(a, b) {
 	const left = parseVersion(a);
 	const right = parseVersion(b);
 	for (let i = 0; i < 3; i++) {
-		if (left.nums[i] !== right.nums[i]) {
-			return left.nums[i] < right.nums[i] ? -1 : 1;
+		const order = compareNumeric(left.nums[i], right.nums[i]);
+		if (order !== 0) {
+			return order;
 		}
 	}
 	if (left.pre === right.pre) {
@@ -42,8 +60,9 @@ export function compareVersions(a, b) {
 		const ln = /^\d+$/.test(lp[i]);
 		const rn = /^\d+$/.test(rp[i]);
 		if (ln && rn) {
-			if (Number(lp[i]) !== Number(rp[i])) {
-				return Number(lp[i]) < Number(rp[i]) ? -1 : 1;
+			const order = compareNumeric(lp[i], rp[i]);
+			if (order !== 0) {
+				return order;
 			}
 		} else if (ln !== rn) {
 			return ln ? -1 : 1;
@@ -57,11 +76,12 @@ export function compareVersions(a, b) {
 	return 0;
 }
 
-// يشيل أول بادئة تناسب التاج، ويرجّع الإصدار أو null
+// يشيل أول بادئة تناسب التاج، ويرجّع الإصدار أو null لو التاج مش إصدار صالح
 export function versionOfTag(tag, prefixes) {
 	for (const prefix of prefixes) {
 		if (prefix && tag.startsWith(prefix)) {
-			return tag.slice(prefix.length);
+			const version = tag.slice(prefix.length);
+			return SEMVER.test(version) ? version : null;
 		}
 	}
 	return null;
@@ -97,6 +117,18 @@ export function prefixList(prefix, legacy) {
 		}
 	}
 	return out;
+}
+
+// هل السكربت هو اللي اتشغّل مباشرة؟ المقارنة بتحويل المسار لـURL، فبتشتغل على ويندوز كمان
+export function isMainModule(moduleUrl, entryPath) {
+	if (!entryPath) {
+		return false;
+	}
+	try {
+		return moduleUrl === pathToFileURL(entryPath).href;
+	} catch {
+		return false;
+	}
 }
 
 function parseArgs(argv) {
@@ -160,6 +192,6 @@ function main() {
 	process.stdout.write(lines.join('\n') + '\n');
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url, process.argv[1])) {
 	main();
 }

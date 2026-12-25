@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as nodeFs from 'node:fs';
 import * as nodePath from 'node:path';
-import { readFileSync, existsSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -859,11 +859,11 @@ test('المكتبة المدمجة بتتحل من مجلد library جنب ال
 	const base = mkdtempSync(join(tmpdir(), 'alif-lib-'));
 	mkdirSync(join(base, 'library'));
 	const executable = join(base, 'alif');
-	const libraryFile = join(base, 'library', 'الوقت.aliflib');
+	const libraryFile = join(base, 'library', 'العشوائي.aliflib');
 	const files = {
-		'/ws/أ/مدمج.alif': 'استورد الوقت\nالوقت()\n',
-		'/ws/أ/من_مدمج.alif': 'من الوقت استورد غفوة\nغفوة(1)\n',
-		[libraryFile]: 'دالة غفوة(ث):\n    ارجع ث\n',
+		'/ws/أ/مدمج.alif': 'استورد العشوائي\nالعشوائي()\n',
+		'/ws/أ/من_مدمج.alif': 'من العشوائي استورد رقم\nرقم()\n',
+		[libraryFile]: 'دالة رقم():\n    ارجع 4\n',
 	};
 	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
 	const nodeModules = { child_process: fakeChild, path: nodePath, fs: nodeFs };
@@ -919,8 +919,8 @@ test('في المتصفح المكتبة المدمجة بتعرّف على سط
 	mkdirSync(join(base, 'library'));
 	const executable = join(base, 'alif');
 	const files = {
-		'/ws/أ/مدمج.alif': 'استورد الوقت\nالوقت()\n',
-		[join(base, 'library', 'الوقت.aliflib')]: 'دالة غفوة(ث):\n    ارجع ث\n',
+		'/ws/أ/مدمج.alif': 'استورد العشوائي\nالعشوائي()\n',
+		[join(base, 'library', 'العشوائي.aliflib')]: 'دالة رقم():\n    ارجع 4\n',
 	};
 	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
 	const nodeModules = { child_process: fakeChild, path: nodePath, fs: nodeFs };
@@ -940,4 +940,113 @@ test('في المتصفح المكتبة المدمجة بتعرّف على سط
 	assert.ok(location, 'المكتبة المدمجة مش معرّفة في المتصفح');
 	assert.equal(location.uri.fsPath, '/ws/أ/مدمج.alif', 'المتصفح قرا ملف من القرص');
 	assert.equal(location.range.start.line, 0, 'البديل في المتصفح مش سطر الاستيراد');
+});
+
+test('الوحدة المدمجة في الـC بترجع لسطر الاستيراد من غير أي محاولة قرص', async () => {
+	const base = mkdtempSync(join(tmpdir(), 'alif-native-'));
+	mkdirSync(join(base, 'library'));
+	const executable = join(base, 'alif');
+	const files = {
+		'/ws/أ/وقت.alif': 'استورد الوقت\nالوقت()\n',
+		// حتى لو فيه ملف بنفس الاسم، الوحدة المدمجة في الـC ما بتقراش القرص
+		[join(base, 'library', 'الوقت.aliflib')]: 'دالة غفوة(ث):\n    ارجع ث\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const nodeModules = { child_process: fakeChild, path: nodePath, fs: nodeFs };
+	const { log, api } = activate(nodeModules, (vscodeApi) => {
+		const state = fakeWorkspace(vscodeApi, files);
+		vscodeApi.workspace.findFiles = async () =>
+			Object.keys(state.files).filter((path) => path.startsWith('/ws'));
+		const realStat = vscodeApi.workspace.fs.stat;
+		state.libraryStats = 0;
+		vscodeApi.workspace.fs.stat = async (uri) => {
+			if (String(uri.fsPath).includes('library')) state.libraryStats += 1;
+			return realStat(uri);
+		};
+		return state;
+	});
+	log.configuration = { interpreterPath: executable };
+	log.handlers.configChanged({ affectsConfiguration: (key) => key === 'alif.interpreterPath' });
+	api.env.uiKind = api.UIKind.Desktop;
+
+	const definition = providerOf(log, 'definition');
+	const document = fakeDocument(api, files['/ws/أ/وقت.alif'], '/ws/أ/وقت.alif');
+	const location = await definition.provideDefinition(document, { line: 1, character: 2 });
+	assert.ok(location, 'الوحدة المدمجة مش معرّفة');
+	assert.equal(location.uri.fsPath, '/ws/أ/وقت.alif', 'الوحدة المدمجة راحت لملف');
+	assert.equal(location.range.start.line, 0, 'البديل مش سطر الاستيراد');
+});
+
+test('ملف CRLF: موضع التعريف بيتحسب صح', async () => {
+	const files = {
+		'/ws/أ/سطرين.alif': 'س = 1\r\n\r\nاستورد العشوائي\r\nالعشوائي()\r\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	api.env.uiKind = api.UIKind.Desktop;
+
+	const definition = providerOf(log, 'definition');
+	const document = fakeDocument(api, files['/ws/أ/سطرين.alif'], '/ws/أ/سطرين.alif');
+	const location = await definition.provideDefinition(document, { line: 3, character: 2 });
+	assert.ok(location, 'المكتبة المدمجة مش معرّفة في ملف CRLF');
+	assert.equal(location.uri.fsPath, '/ws/أ/سطرين.alif', 'التعريف راح لملف غلط');
+	assert.equal(location.range.start.line, 2, 'سطر الاستيراد في ملف CRLF غلط');
+	assert.equal(location.range.start.character, 7, 'عمود الاستيراد في ملف CRLF غلط');
+});
+
+test('الاستيراد المشوّه مش بيتفهرس', async () => {
+	const files = {
+		'/ws/أ/مشوه.alif': 'استورد العشوائي زيادة\nالعشوائي()\n',
+		'/ws/أ/سليم.alif': 'استورد العشوائي\nالعشوائي()\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	api.env.uiKind = api.UIKind.Desktop;
+
+	const definition = providerOf(log, 'definition');
+	const broken = fakeDocument(api, files['/ws/أ/مشوه.alif'], '/ws/أ/مشوه.alif');
+	assert.equal(
+		await definition.provideDefinition(broken, { line: 1, character: 2 }),
+		undefined,
+		'الاستيراد المشوّه اتعامل معاه كأنه استيراد سليم'
+	);
+	const good = fakeDocument(api, files['/ws/أ/سليم.alif'], '/ws/أ/سليم.alif');
+	assert.ok(
+		await definition.provideDefinition(good, { line: 1, character: 2 }),
+		'الاستيراد السليم مش متعرّف'
+	);
+});
+
+test('alif.interpreterPath بصيغة alif.exe بيلاقي مجلد library', async () => {
+	const base = mkdtempSync(join(tmpdir(), 'alif-exe-'));
+	mkdirSync(join(base, 'library'));
+	writeFileSync(join(base, 'alif.exe'), '');
+	const libraryFile = join(base, 'library', 'العشوائي.aliflib');
+	const files = {
+		'/ws/أ/مدمج.alif': 'استورد العشوائي\nالعشوائي()\n',
+		[libraryFile]: 'دالة رقم():\n    ارجع 4\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const nodeModules = { child_process: fakeChild, path: nodePath, fs: nodeFs };
+	const { log, api } = activate(nodeModules, (vscodeApi) => {
+		const state = fakeWorkspace(vscodeApi, files);
+		vscodeApi.workspace.findFiles = async () =>
+			Object.keys(state.files).filter((path) => path.startsWith('/ws'));
+		return state;
+	});
+	log.configuration = { interpreterPath: 'alif.exe' };
+	log.handlers.configChanged({ affectsConfiguration: (key) => key === 'alif.interpreterPath' });
+	api.env.uiKind = api.UIKind.Desktop;
+
+	const realPath = process.env.PATH;
+	process.env.PATH = base;
+	try {
+		const definition = providerOf(log, 'definition');
+		const document = fakeDocument(api, files['/ws/أ/مدمج.alif'], '/ws/أ/مدمج.alif');
+		const location = await definition.provideDefinition(document, { line: 1, character: 2 });
+		assert.ok(location, 'alif.exe مش لاقي مجلد library');
+		assert.equal(location.uri.fsPath, libraryFile, 'التعريف مش في ملف المكتبة');
+	} finally {
+		process.env.PATH = realPath;
+	}
 });

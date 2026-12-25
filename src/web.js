@@ -576,8 +576,12 @@ const PROJECT_SUFFIXES = ['.alif', '.الف', '.aliflib'];
 const PROJECT_MAX_FILES = 2000;
 const PROJECT_MAX_FILE_CHARS = 512 * 1024;
 const PROJECT_MAX_TOTAL_CHARS = 16 * 1024 * 1024;
-// مكتبات ألف المدمجة: مش ملفات، فمفيش حاجة نحلها على القرص
-const BUILTIN_MODULES = ['الرياضيات', 'العشوائي', 'النظام', 'نظام_التشغيل', 'الوقت'];
+// وحدات ألف المدمجة في الـC: مفيش لها ملف خالص، فمفيش داعي ندوّر على القرص
+const NATIVE_MODULES = ['الوقت', 'الرياضيات', 'واجهة_نظام_يونكس', 'واجهة_نظام_ويندوز', '_ورد'];
+// مكتبات مدمجة ليها ملفات في مجلد library جنب المفسّر
+const LIBRARY_MODULES = ['العشوائي', 'نظام_التشغيل', 'التبادل', 'برمجيات_الترميز', 'النظام'];
+// أي اسم من دول مش ملف مشروع، فمفيش معنى لحله في مساحة العمل
+const BUILTIN_MODULES = NATIVE_MODULES.concat(LIBRARY_MODULES);
 
 // فهرس واحد للمشروع: اسم → تعريفاته وظهوراته. بيتبني مرة واحدة بأول طلب من أي provider،
 // وبعد كده التعريف بحث هاش والمراجع قائمة جاهزة. التحديث بيتم للملفات اللي اتغيرت بس.
@@ -815,23 +819,38 @@ function refreshDocument(document) {
 function parseImports(text) {
 	const imports = [];
 	const source = String(text);
-	const masked = source
-		.split(/\r?\n/)
-		.map((line) => maskCode(line))
-		.join('\n');
+	// كل سطر بيتقنّع لوحده، وطول السطر بيفضل زي ما هو، فالأعمدة بتتحسب صح حتى مع CRLF
+	const maskedLines = source.split(/\r?\n/).map((line) => maskCode(line));
+	const masked = maskedLines.join('\n');
+	const lineStarts = [];
+	let offset = 0;
+	for (const line of maskedLines) {
+		lineStarts.push(offset);
+		offset += line.length + 1;
+	}
+	const lineOf = (index) => {
+		let line = 0;
+		while (line + 1 < lineStarts.length && lineStarts[line + 1] <= index) {
+			line++;
+		}
+		return line;
+	};
+	const positionOf = (index) => {
+		const line = lineOf(index);
+		return { line, character: index - lineStarts[line] };
+	};
+
 	const tokens = [];
 	const tokenPattern = /\S+/g;
 	let found;
 	while ((found = tokenPattern.exec(masked)) !== null) {
 		tokens.push({ text: found[0], index: found.index });
 	}
+	// اسم الحزمة أو العنصر: مش كلمة من كلمات الاستيراد، ومفيهوش علامات اقتباس
 	const usable = (token) =>
 		!!token && !/^(استورد|من|ك)$/.test(token.text) && !/[#"']/.test(token.text);
-	const positionOf = (index) => {
-		const before = source.slice(0, index);
-		const lines = before.split('\n');
-		return { line: lines.length - 1, character: lines[lines.length - 1].length };
-	};
+	// بعد آخر جزء من الاستيراد مفيش كلام تاني على نفس السطر، وإلا يبقى الاستيراد مشوّه
+	const lineEndsAfter = (index, token) => !token || lineOf(token.index) !== lineOf(index);
 
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i].text;
@@ -840,9 +859,20 @@ function parseImports(text) {
 			if (!usable(spec)) {
 				continue;
 			}
-			const alias = tokens[i + 2] && tokens[i + 2].text === 'ك' && tokens[i + 3] && usable(tokens[i + 3])
-				? tokens[i + 3].text
-				: null;
+			let alias = null;
+			let lastIndex = i + 1;
+			const aliasKeyword = tokens[i + 2];
+			if (aliasKeyword && aliasKeyword.text === 'ك' && lineOf(aliasKeyword.index) === lineOf(spec.index)) {
+				const aliasName = tokens[i + 3];
+				if (!usable(aliasName) || lineOf(aliasName.index) !== lineOf(spec.index)) {
+					continue;
+				}
+				alias = aliasName.text;
+				lastIndex = i + 3;
+			}
+			if (!lineEndsAfter(tokens[lastIndex].index, tokens[lastIndex + 1])) {
+				continue;
+			}
 			imports.push({ kind: 'import', spec: spec.text, alias, at: positionOf(spec.index) });
 			continue;
 		}
@@ -853,9 +883,20 @@ function parseImports(text) {
 			if (!usable(spec) || !keyword || keyword.text !== 'استورد' || !usable(name)) {
 				continue;
 			}
-			const alias = tokens[i + 4] && tokens[i + 4].text === 'ك' && tokens[i + 5] && usable(tokens[i + 5])
-				? tokens[i + 5].text
-				: null;
+			let alias = null;
+			let lastIndex = i + 3;
+			const aliasKeyword = tokens[i + 4];
+			if (aliasKeyword && aliasKeyword.text === 'ك' && lineOf(aliasKeyword.index) === lineOf(name.index)) {
+				const aliasName = tokens[i + 5];
+				if (!usable(aliasName) || lineOf(aliasName.index) !== lineOf(name.index)) {
+					continue;
+				}
+				alias = aliasName.text;
+				lastIndex = i + 5;
+			}
+			if (!lineEndsAfter(tokens[lastIndex].index, tokens[lastIndex + 1])) {
+				continue;
+			}
 			imports.push({ kind: 'from', spec: spec.text, name: name.text, alias, at: positionOf(name.index) });
 		}
 	}
@@ -919,6 +960,11 @@ function isBuiltinModule(spec) {
 	return text.indexOf('.') === -1 && BUILTIN_MODULES.indexOf(text) !== -1;
 }
 
+// وحدة مدمجة في الـC: مفيش ملف، فالتعريف هو سطر الاستيراد على طول
+function isNativeModule(spec) {
+	return NATIVE_MODULES.indexOf(String(spec || '')) !== -1;
+}
+
 // امتدادات ملفات المكتبات المدمجة، بالترتيب اللي بنجرب بيه
 const BUILTIN_SUFFIXES = ['.aliflib', '.alif', '.الف', ''];
 
@@ -952,9 +998,17 @@ function interpreterExecutablePath(setting) {
 		process.platform === 'win32'
 			? String(process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)
 			: [''];
+	// الاسم زي ما هو الأول (عشان alif.exe مثلاً)، وبعد كده بامتدادات PATHEXT
+	const candidates = [setting];
+	for (const extension of extensions) {
+		const name = setting + extension;
+		if (!candidates.includes(name)) {
+			candidates.push(name);
+		}
+	}
 	for (const part of parts) {
-		for (const extension of extensions) {
-			const candidate = nodePath.join(part, setting + extension);
+		for (const name of candidates) {
+			const candidate = nodePath.join(part, name);
 			try {
 				if (nodeFs.existsSync(candidate) && nodeFs.statSync(candidate).isFile()) {
 					return candidate;
@@ -1083,7 +1137,7 @@ async function importedTarget(document, word) {
 		}
 		// مكتبة مدمجة: بنحاول نلاقي ملفها جنب المفسّر، وإلا التعريف هو سطر الاستيراد نفسه
 		if (isBuiltinModule(entry.spec)) {
-			const library = await builtinLibraryUri(entry.spec);
+			const library = isNativeModule(entry.spec) ? null : await builtinLibraryUri(entry.spec);
 			if (library) {
 				return {
 					builtinFile: library,

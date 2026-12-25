@@ -1325,6 +1325,99 @@ function builtinImportLocation(document, word) {
 	return null;
 }
 
+// ---------- مخطط الملف ----------
+
+// آخر سطر في البلوك اللي بيبدأ من السطر ده، حسب التزحزح
+function blockEndLine(lines, startLine) {
+	const baseIndent = indentOf(lines[startLine]);
+	let end = startLine;
+	for (let i = startLine + 1; i < lines.length; i++) {
+		const line = lines[i];
+		if (!line.trim() || line.trim().startsWith('#')) {
+			continue;
+		}
+		if (indentOf(line) <= baseIndent) {
+			break;
+		}
+		end = i;
+	}
+	return end;
+}
+
+// رموز الملف: الدوال والأصناف والمتغيرات، متداخلة حسب التزحزح
+function documentSymbols(document) {
+	const lines = document.getText().split(/\r?\n/);
+	const found = [];
+	for (let i = 0; i < lines.length; i++) {
+		const masked = maskCode(lines[i]);
+		if (!masked.trim()) {
+			continue;
+		}
+		const indent = indentOf(lines[i]);
+		const block = /^\s*(دالة|صنف)\s+([^\s(:]+)/.exec(masked);
+		if (block) {
+			const name = block[2];
+			const start = masked.indexOf(name, block.index + block[1].length);
+			found.push({
+				name,
+				kind: block[1] === 'دالة' ? vscode.SymbolKind.Function : vscode.SymbolKind.Class,
+				line: i,
+				start,
+				end: start + name.length,
+				indent
+			});
+			continue;
+		}
+		const assign = /^\s*([\u0600-\u06FFa-zA-Z_][\u0600-\u06FFa-zA-Z0-9_]*)\s*=(?!=)/.exec(masked);
+		if (assign) {
+			const start = masked.indexOf(assign[1]);
+			found.push({
+				name: assign[1],
+				kind: vscode.SymbolKind.Variable,
+				line: i,
+				start,
+				end: start + assign[1].length,
+				indent
+			});
+		}
+	}
+
+	const symbols = [];
+	const stack = [];
+	for (const item of found) {
+		const lastLine = item.kind === vscode.SymbolKind.Variable ? item.line : blockEndLine(lines, item.line);
+		const symbol = new vscode.DocumentSymbol(
+			item.name,
+			'',
+			item.kind,
+			new vscode.Range(item.line, 0, lastLine, lines[lastLine].length),
+			new vscode.Range(item.line, item.start, item.line, item.end)
+		);
+		while (stack.length && stack[stack.length - 1].indent >= item.indent) {
+			stack.pop();
+		}
+		if (stack.length) {
+			stack[stack.length - 1].symbol.children.push(symbol);
+		} else {
+			symbols.push(symbol);
+		}
+		stack.push({ indent: item.indent, symbol });
+	}
+	return symbols;
+}
+
+function registerDocumentSymbolProvider() {
+	return vscode.languages.registerDocumentSymbolProvider('alif', {
+		provideDocumentSymbols(document) {
+			try {
+				return documentSymbols(document);
+			} catch (error) {
+				return [];
+			}
+		}
+	});
+}
+
 function registerReferenceProvider() {
 	return vscode.languages.registerReferenceProvider('alif', {
 		async provideReferences(document, position) {
@@ -1972,6 +2065,9 @@ function registerStatusBar(context) {
 function activate(context) {
 	context.subscriptions.push(registerHoverProvider(context));
 	// كل تسجيل بيتأكد إن الـAPI موجودة، عشان النسخ القديمة تفضل شغالة بباقي الميزات
+	if (typeof vscode.languages.registerDocumentSymbolProvider === 'function') {
+		context.subscriptions.push(registerDocumentSymbolProvider());
+	}
 	if (typeof vscode.languages.registerDefinitionProvider === 'function') {
 		context.subscriptions.push(registerDefinitionProvider());
 	}

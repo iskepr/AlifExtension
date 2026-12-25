@@ -1083,3 +1083,56 @@ test('ملف كبير باستيرادات كتير: المواضع صح ومف�
 	assert.equal(location.range.start.line, lines.length - 2, 'سطر الاستيراد في الملف الكبير غلط');
 	assert.equal(location.range.start.character, 7, 'عمود الاستيراد في الملف الكبير غلط');
 });
+
+test('مخطط الملف بيرجّع الدوال والأصناف والمتغيرات متداخلة', async () => {
+	const text = [
+		'س = 5',
+		'دالة ترحيب(اسم):',
+		'    رسالة = "مرحبا"',
+		'    دالة داخلية():',
+		'        اطبع(رسالة)',
+		'    ارجع رسالة',
+		'',
+		'صنف شخص:',
+		'    العمر = 0',
+		'    دالة عرف():',
+		'        ارجع العمر',
+		'# تعليق فيه دالة مزيفة():',
+		'ص = 7',
+	].join('\n') + '\n';
+	const files = { '/ws/مخطط.alif': text };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const symbols = providerOf(log, 'documentSymbol');
+	const document = fakeDocument(api, text, '/ws/مخطط.alif');
+	const result = symbols.provideDocumentSymbols(document);
+
+	const names = result.map((symbol) => symbol.name);
+	assert.deepEqual(names, ['س', 'ترحيب', 'شخص', 'ص'], 'أسماء الرموز العلوية غلط');
+
+	const greeting = result.find((symbol) => symbol.name === 'ترحيب');
+	assert.equal(greeting.kind, api.SymbolKind.Function, 'نوع الدالة غلط');
+	assert.equal(greeting.range.start.line, 1, 'بداية الدالة غلط');
+	assert.equal(greeting.range.end.line, 5, 'نهاية الدالة مش على آخر سطر جوه البلوك');
+	assert.equal(greeting.selectionRange.start.line, 1, 'مكان اسم الدالة غلط');
+	assert.deepEqual(greeting.children.map((child) => child.name), ['رسالة', 'داخلية'], 'أبناء الدالة غلط');
+
+	const inner = greeting.children.find((child) => child.name === 'داخلية');
+	assert.equal(inner.kind, api.SymbolKind.Function, 'نوع الدالة الداخلية غلط');
+	assert.equal(inner.range.end.line, 4, 'نهاية الدالة الداخلية غلط');
+
+	const person = result.find((symbol) => symbol.name === 'شخص');
+	assert.equal(person.kind, api.SymbolKind.Class, 'نوع الصنف غلط');
+	assert.equal(person.range.start.line, 7, 'بداية الصنف غلط');
+	assert.equal(person.range.end.line, 10, 'نهاية الصنف غلط');
+	assert.deepEqual(person.children.map((child) => child.name), ['العمر', 'عرف'], 'أبناء الصنف غلط');
+
+	const variable = result.find((symbol) => symbol.name === 'س');
+	assert.equal(variable.kind, api.SymbolKind.Variable, 'نوع المتغير غلط');
+	assert.equal(variable.range.start.line, variable.range.end.line, 'المتغير لازم يكون سطر واحد');
+
+	assert.ok(
+		!result.some((symbol) => symbol.name === 'مزيفة'),
+		'التعليقات اتفهمت كتعريفات'
+	);
+});

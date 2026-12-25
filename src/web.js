@@ -686,6 +686,17 @@ function symbolEntry(name) {
 }
 
 // مرور واحد على نص الملف: كل كلمة بره النصوص والتعليقات، وتعريفاتها
+function definitionKind(occurrence) {
+	const before = occurrence.masked.slice(0, occurrence.start);
+	if (/(^|[^\u0600-\u06FF\w])دالة\s+$/.test(before)) {
+		return vscode.SymbolKind.Function;
+	}
+	if (/(^|[^\u0600-\u06FF\w])صنف\s+$/.test(before)) {
+		return vscode.SymbolKind.Class;
+	}
+	return vscode.SymbolKind.Variable;
+}
+
 function addTextToIndex(uri, text) {
 	const path = uri.toString();
 	const names = new Set();
@@ -695,6 +706,9 @@ function addTextToIndex(uri, text) {
 		entry.references.push(location);
 		if (isDefinitionSite(occurrence)) {
 			entry.definitions.push(location);
+			if (!entry.kind) {
+				entry.kind = definitionKind(occurrence);
+			}
 		}
 		names.add(occurrence.word);
 	}
@@ -1413,6 +1427,44 @@ function documentSymbols(document) {
 
 // ---------- تظليل الظهورات ----------
 
+// ---------- رموز مساحة العمل ----------
+
+const WORKSPACE_SYMBOL_LIMIT = 200;
+
+function registerWorkspaceSymbolProvider() {
+	return vscode.languages.registerWorkspaceSymbolProvider({
+		async provideWorkspaceSymbols(query) {
+			try {
+				await ensureProjectIndex();
+				const text = String(query || '').trim();
+				const results = [];
+				for (const [name, entry] of projectIndex.symbols) {
+					if (!entry.definitions.length) {
+						continue;
+					}
+					if (text && name.indexOf(text) === -1) {
+						continue;
+					}
+					results.push(
+						new vscode.SymbolInformation(
+							name,
+							entry.kind || vscode.SymbolKind.Variable,
+							'',
+							entry.definitions[0]
+						)
+					);
+					if (results.length >= WORKSPACE_SYMBOL_LIMIT) {
+						break;
+					}
+				}
+				return results;
+			} catch (error) {
+				return [];
+			}
+		}
+	});
+}
+
 function registerDocumentHighlightProvider() {
 	return vscode.languages.registerDocumentHighlightProvider('alif', {
 		provideDocumentHighlights(document, position) {
@@ -2104,6 +2156,9 @@ function registerStatusBar(context) {
 function activate(context) {
 	context.subscriptions.push(registerHoverProvider(context));
 	// كل تسجيل بيتأكد إن الـAPI موجودة، عشان النسخ القديمة تفضل شغالة بباقي الميزات
+	if (typeof vscode.languages.registerWorkspaceSymbolProvider === 'function') {
+		context.subscriptions.push(registerWorkspaceSymbolProvider());
+	}
 	if (typeof vscode.languages.registerDocumentHighlightProvider === 'function') {
 		context.subscriptions.push(registerDocumentHighlightProvider());
 	}

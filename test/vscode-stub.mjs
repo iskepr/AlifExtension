@@ -260,6 +260,10 @@ export function createVscode() {
 				log.providers.push({ kind: 'codeLens', selector, provider });
 				return disposable();
 			},
+			registerWorkspaceSymbolProvider: (provider) => {
+				log.providers.push({ kind: 'workspaceSymbol', provider });
+				return disposable();
+			},
 			registerDocumentHighlightProvider: (selector, provider) => {
 				log.providers.push({ kind: 'documentHighlight', selector, provider });
 				return disposable();

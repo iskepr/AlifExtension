@@ -205,7 +205,13 @@ test('الإضافة بتسجّل الـproviders واللغة اللي الما
 		assert.ok(kinds.includes(kind), 'مفيش provider من نوع ' + kind);
 	}
 
+	// رموز مساحة العمل بتتسجل من غير لغة، لأنها بتدور في كل المشروع
+	const workspaceWide = ['workspaceSymbol'];
 	for (const provider of log.providers) {
+		if (workspaceWide.includes(provider.kind)) {
+			assert.equal(provider.selector, undefined, 'الـprovider ' + provider.kind + ' المفروض من غير لغة');
+			continue;
+		}
 		assert.equal(provider.selector, languageId, 'الـprovider ' + provider.kind + ' مش مربوط بلغة ' + languageId);
 	}
 
@@ -1187,7 +1193,8 @@ test('خط الأساس: كل أمر في المانيفست متسجل، ومف
 			'formatting',
 			'hover',
 			'references',
-			'signatureHelp'
+			'signatureHelp',
+			'workspaceSymbol'
 		],
 		'مجموعة الـproviders اتغيرت'
 	);
@@ -1297,4 +1304,32 @@ test('تظليل الظهورات بيلاقي كل ظهورات الاسم في
 		'مدى التظليل غلط'
 	);
 
+});
+
+test('رموز مساحة العمل بتدور في كل المشروع من الفهرس', async () => {
+	const files = {
+		'/ws/أ/حزمة.alif': 'دالة ترحيب():\n    اطبع("مرحبا")\n',
+		'/ws/أ/صنف.alif': 'صنف شخص:\n    العمر = 0\n',
+		'/ws/أ/متغير.alif': 'عداد = 1\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const symbols = providerOf(log, 'workspaceSymbol');
+
+	const all = await symbols.provideWorkspaceSymbols('');
+	const names = all.map((item) => item.name);
+	for (const expected of ['ترحيب', 'شخص', 'عداد']) {
+		assert.ok(names.includes(expected), 'الرمز ' + expected + ' مش في رموز مساحة العمل');
+	}
+
+	const byName = (name) => all.find((item) => item.name === name);
+	assert.equal(byName('ترحيب').kind, api.SymbolKind.Function, 'نوع الدالة غلط');
+	assert.equal(byName('شخص').kind, api.SymbolKind.Class, 'نوع الصنف غلط');
+	assert.equal(byName('عداد').kind, api.SymbolKind.Variable, 'نوع المتغير غلط');
+	assert.equal(byName('ترحيب').location.uri.fsPath, '/ws/أ/حزمة.alif', 'مكان الدالة غلط');
+
+	const filtered = await symbols.provideWorkspaceSymbols('ترح');
+	assert.deepEqual(filtered.map((item) => item.name), ['ترحيب'], 'الفلترة بالبحث غلط');
+
+	assert.deepEqual(await symbols.provideWorkspaceSymbols('مفيش_كده'), [], 'بحث مش موجود رجّع نتايج');
 });

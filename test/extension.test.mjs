@@ -710,8 +710,11 @@ test('التعريف والمراجع بيمشوا على المشروع وال�
 
 test('الإضافة بتشتغل على نسخة VS Code قديمة من غير الواجهات الجديدة', async () => {
 	const files = {
-		'/ws/أ/حزمة.alif': 'دالة ترحيب():\n    اطبع("مرحبا")\n',
-		'/ws/أ/قديم.alif': 'من أ.حزمة استورد ترحيب\nترحيب()\n',
+		'/ws/أ/حزمة.alif': 'دالة وداع():\n    اطبع("سلام")\n',
+		'/ws/أ/قديم.alif': 'من أ.حزمة استورد وداع ك ترحيب\nترحيب()\n',
+		// ملف أكبر من السقف بيتخطى وقت بناء الفهرس
+		'/ws/أ/ضخم.alif': 'ضخم_جدًا = 1\n'.repeat(46000),
+		'/ws/أ/صغير.alif': 'ضخم_جدًا = 2\n',
 	};
 	let state = null;
 	const oldChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
@@ -724,6 +727,12 @@ test('الإضافة بتشتغل على نسخة VS Code قديمة من غير
 		vscodeApi.workspace.onDidDeleteFiles = undefined;
 		vscodeApi.workspace.onDidRenameFiles = undefined;
 		vscodeApi.env.uiKind = undefined;
+		// وقبل multi-root (1.18): مفيش workspaceFolders ولا حدث تغيّرها، وبس rootPath
+		vscodeApi.workspace.workspaceFolders = undefined;
+		vscodeApi.workspace.onDidChangeWorkspaceFolders = undefined;
+		vscodeApi.workspace.rootPath = '/ws';
+		// وقبل التشخيصات (1.22)
+		vscodeApi.languages.createDiagnosticCollection = undefined;
 		// البديل القديم للقراءة: openTextDocument
 		vscodeApi.workspace.openTextDocument = async (uri) => {
 			if (!(uri.fsPath in state.files)) {
@@ -732,6 +741,9 @@ test('الإضافة بتشتغل على نسخة VS Code قديمة من غير
 			return { getText: () => state.files[uri.fsPath], uri };
 		};
 	});
+
+	// التشخيصات اتخطت بهدوء من غير ما تكسر التفعيل
+	assert.equal(log.diagnostics.length, 0, 'التشخيصات اتسجلت على نسخة مفيهاش الواجهة');
 
 	// التفعيل مسابش أي حاجة: الأوامر والـproviders الأساسية موجودة
 	assert.ok(log.commands.some((command) => command.id === 'alif.runCode'), 'أمر التشغيل مش مسجّل على النسخة القديمة');
@@ -743,6 +755,16 @@ test('الإضافة بتشتغل على نسخة VS Code قديمة من غير
 	const found = await definition.provideDefinition(document, { line: 1, character: 1 });
 	assert.ok(found, 'التعريف مش شغال من غير workspace.fs');
 	assert.equal(found.uri.fsPath, '/ws/أ/حزمة.alif', 'الملف الهدف غلط في المسار القديم');
+
+	// ملف أكبر من السقف بيتخطى حتى على مسار openTextDocument
+	const small = fakeDocument(api, files['/ws/أ/صغير.alif'], '/ws/أ/صغير.alif');
+	const hugeRefs = await providerOf(log, 'references').provideReferences(small, { line: 0, character: 2 });
+	assert.ok(hugeRefs.length > 0, 'الملف الصغير مش مفهرس على المسار القديم');
+	assert.equal(
+		hugeRefs.filter((location) => location.uri.fsPath === '/ws/أ/ضخم.alif').length,
+		0,
+		'ملف أكبر من السقف دخل الفهرس على المسار القديم'
+	);
 
 	// التشغيل بيمشي على الديسكتوب لأن uiKind مش موجودة
 	api.window.activeTextEditor = {

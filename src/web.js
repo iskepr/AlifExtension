@@ -610,6 +610,11 @@ function workspaceRootUri(fromUri) {
 	if (folders && folders.length && folders[0] && folders[0].uri) {
 		return folders[0].uri;
 	}
+	// النسخ اللي قبل multi-root (1.18) عندها rootPath بس
+	const rootPath = vscode.workspace.rootPath;
+	if (rootPath) {
+		return vscode.Uri.file(rootPath);
+	}
 	return null;
 }
 
@@ -733,6 +738,12 @@ async function indexFile(uri) {
 		projectIndex.files.delete(path);
 		return;
 	}
+	// على النسخ اللي مفيهاش workspace.fs مفيش stat.size، فبنفحص السقف بعد القراءة
+	if (text.length > PROJECT_MAX_FILE_CHARS) {
+		removeFileFromIndex(path);
+		projectIndex.files.delete(path);
+		return;
+	}
 	removeFileFromIndex(path);
 	addTextToIndex(uri, text);
 	projectIndex.chars += text.length - (known ? known.chars || 0 : 0);
@@ -780,6 +791,16 @@ function refreshDocument(document) {
 	}
 	const text = document.getText();
 	removeFileFromIndex(path);
+	// نفس سقف الحجم بيتطبق على الملف المفتوح كمان
+	if (text.length > PROJECT_MAX_FILE_CHARS) {
+		projectIndex.files.set(path, {
+			uri: document.uri,
+			mtime: known ? known.mtime : 0,
+			chars: text.length,
+			version: document.version
+		});
+		return;
+	}
 	addTextToIndex(document.uri, text);
 	projectIndex.files.set(path, {
 		uri: document.uri,
@@ -993,8 +1014,8 @@ function registerProjectIndex(context) {
 			context.subscriptions.push(register(handler));
 		}
 	};
+	watch(vscode.workspace.onDidChangeWorkspaceFolders, () => resetIndex());
 	context.subscriptions.push(
-		vscode.workspace.onDidChangeWorkspaceFolders(() => resetIndex()),
 		vscode.workspace.onDidSaveTextDocument((document) => {
 			if (!projectIndex.built || document.languageId !== 'alif') {
 				return;
@@ -1265,6 +1286,8 @@ function shellQuote(value) {
 	if (/cmd(\.exe)?$/.test(shell)) {
 		return '"' + text.replace(/"/g, '""') + '"';
 	}
+	// من غير env.shell (قبل 1.37) مفيش طريقة نعرف بيها الشل، والافتراضي اقتباس POSIX
+	// اللي بيشتغل في bash وzsh وPowerShell. على cmd القديم ممكن يحتاج تحديث VS Code.
 	return "'" + text.replace(/'/g, "'\\''") + "'";
 }
 
@@ -1704,7 +1727,10 @@ function activate(context) {
 	context.subscriptions.push(registerFormatCommand());
 	context.subscriptions.push(registerWordCompletion());
 	registerAutoImport(context);
-	registerDiagnostics(context);
+	// التشخيصات اتضافت في 1.22: بتتسجل بس لو موجودة، وباقي الميزات بتفضل شغالة
+	if (typeof vscode.languages.createDiagnosticCollection === 'function' && typeof vscode.Diagnostic === 'function') {
+		registerDiagnostics(context);
+	}
 	context.subscriptions.push(registerRunCommand());
 	context.subscriptions.push(registerStopCommand());
 	context.subscriptions.push(registerSampleCommand());

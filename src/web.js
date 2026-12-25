@@ -1427,6 +1427,68 @@ function documentSymbols(document) {
 
 // ---------- تظليل الظهورات ----------
 
+// ---------- إعادة التسمية ----------
+
+const NAME_PATTERN = /^[\u0600-\u06FFa-zA-Z_][\u0600-\u06FFa-zA-Z0-9_]*$/;
+
+// الاسم صالح لو مش كلمة من كلمات اللغة ومش اسم مكتبة مدمجة
+function isReservedName(name) {
+	const text = String(name || '');
+	if (!text || /^[.\s]/.test(text) || /[+*/\\^=<>!]/.test(text)) {
+		return false;
+	}
+	return Object.prototype.hasOwnProperty.call(DOCS, text) || isBuiltinModule(text);
+}
+
+function registerRenameProvider() {
+	return vscode.languages.registerRenameProvider('alif', {
+		prepareRename(document, position) {
+			const wordRange = document.getWordRangeAtPosition(position, WORD_AT_POSITION);
+			if (!wordRange) {
+				return null;
+			}
+			const word = document.getText(wordRange);
+			if (!word || isBuiltinModule(word)) {
+				return null;
+			}
+			return { range: wordRange, placeholder: word };
+		},
+		async provideRenameEdits(document, position, newName) {
+			const wordRange = document.getWordRangeAtPosition(position, WORD_AT_POSITION);
+			if (!wordRange) {
+				return null;
+			}
+			const word = document.getText(wordRange);
+			const target = String(newName || '').trim();
+			if (!NAME_PATTERN.test(target) || isReservedName(target)) {
+				return null;
+			}
+			if (isBuiltinModule(word)) {
+				return null;
+			}
+			try {
+				await ensureProjectIndex();
+				refreshDocument(document);
+				const entry = projectIndex.symbols.get(word);
+				if (!entry || !entry.definitions.length) {
+					return null;
+				}
+				const locations = projectReferences(word);
+				if (!locations.length) {
+					return null;
+				}
+				const edit = new vscode.WorkspaceEdit();
+				for (const location of locations) {
+					edit.replace(location.uri, location.range, target);
+				}
+				return edit;
+			} catch (error) {
+				return null;
+			}
+		}
+	});
+}
+
 // ---------- رموز مساحة العمل ----------
 
 const WORKSPACE_SYMBOL_LIMIT = 200;
@@ -2156,6 +2218,9 @@ function registerStatusBar(context) {
 function activate(context) {
 	context.subscriptions.push(registerHoverProvider(context));
 	// كل تسجيل بيتأكد إن الـAPI موجودة، عشان النسخ القديمة تفضل شغالة بباقي الميزات
+	if (typeof vscode.languages.registerRenameProvider === 'function') {
+		context.subscriptions.push(registerRenameProvider());
+	}
 	if (typeof vscode.languages.registerWorkspaceSymbolProvider === 'function') {
 		context.subscriptions.push(registerWorkspaceSymbolProvider());
 	}

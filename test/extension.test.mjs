@@ -1193,6 +1193,7 @@ test('خط الأساس: كل أمر في المانيفست متسجل، ومف
 			'formatting',
 			'hover',
 			'references',
+			'rename',
 			'signatureHelp',
 			'workspaceSymbol'
 		],
@@ -1332,4 +1333,50 @@ test('رموز مساحة العمل بتدور في كل المشروع من ا
 	assert.deepEqual(filtered.map((item) => item.name), ['ترحيب'], 'الفلترة بالبحث غلط');
 
 	assert.deepEqual(await symbols.provideWorkspaceSymbols('مفيش_كده'), [], 'بحث مش موجود رجّع نتايج');
+});
+
+test('إعادة التسمية بتغير الاسم في كل المشروع وترفض الأسماء الغلط', async () => {
+	const files = {
+		'/ws/أ/حزمة.alif': 'دالة ترحيب():\n    اطبع("مرحبا")\n',
+		'/ws/أ/مستخدم.alif': 'من أ.حزمة استورد ترحيب\nترحيب()\n',
+		'/ws/أ/محلي.alif': 'س = 5\nص = س + 1\n',
+	};
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const rename = providerOf(log, 'rename');
+	const document = fakeDocument(api, files['/ws/أ/حزمة.alif'], '/ws/أ/حزمة.alif');
+
+	// الاسم اللي تحت المؤشر
+	const prepared = rename.prepareRename(document, { line: 0, character: 7 });
+	assert.ok(prepared, 'prepareRename رجّع null للاسم الصالح');
+	assert.equal(prepared.placeholder, 'ترحيب', 'الاسم المقترح غلط');
+
+	// إعادة التسمية: كل الظهورات في كل الملفات
+	const edit = await rename.provideRenameEdits(document, { line: 0, character: 7 }, 'أهلا');
+	assert.ok(edit, 'مفيش تعديلات لإعادة التسمية');
+	const places = edit.edits.map((item) => item.uri.fsPath + ':' + item.range.start.line);
+	assert.ok(places.includes('/ws/أ/حزمة.alif:0'), 'التعريف مش في التعديلات');
+	assert.ok(places.includes('/ws/أ/مستخدم.alif:0'), 'سطر الاستيراد مش في التعديلات');
+	assert.ok(places.includes('/ws/أ/مستخدم.alif:1'), 'الاستخدام مش في التعديلات');
+	assert.ok(edit.edits.every((item) => item.newText === 'أهلا'), 'النص الجديد غلط');
+
+	// أسماء مرفوضة: كلمة من اللغة، مكتبة مدمجة، ورمز مش صالح
+	assert.equal(await rename.provideRenameEdits(document, { line: 0, character: 7 }, 'دالة'), null, 'قبلت كلمة من كلمات اللغة');
+	assert.equal(await rename.provideRenameEdits(document, { line: 0, character: 7 }, 'الوقت'), null, 'قبلت اسم مكتبة مدمجة');
+	assert.equal(await rename.provideRenameEdits(document, { line: 0, character: 7 }, 'اسم-غلط'), null, 'قبلت اسم فيه شرطة');
+	assert.equal(await rename.provideRenameEdits(document, { line: 0, character: 7 }, ''), null, 'قبلت اسم فاضي');
+
+	// اسم مش معرّف في المشروع: مفيش تعديلات
+	const unknown = fakeDocument(api, 'اطبع(مجهول)\n', '/ws/أ/مجهول.alif');
+	assert.equal(await rename.provideRenameEdits(unknown, { line: 0, character: 6 }, 'جديد'), null, 'قبلت إعادة تسمية لاسم مش معرّف');
+
+	// متغير محلي بيتغير في ملفه
+	const local = fakeDocument(api, files['/ws/أ/محلي.alif'], '/ws/أ/محلي.alif');
+	const localEdit = await rename.provideRenameEdits(local, { line: 1, character: 5 }, 'ع');
+	assert.ok(localEdit, 'إعادة تسمية متغير محلي مش شغالة');
+	assert.deepEqual(
+		localEdit.edits.map((item) => item.range.start.line).sort(),
+		[0, 1],
+		'إعادة تسمية المتغير المحلي مش مغطية كل الظهورات'
+	);
 });

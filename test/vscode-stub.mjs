@@ -260,6 +260,10 @@ export function createVscode() {
 				log.providers.push({ kind: 'codeLens', selector, provider });
 				return disposable();
 			},
+			registerRenameProvider: (selector, provider) => {
+				log.providers.push({ kind: 'rename', selector, provider });
+				return disposable();
+			},
 			registerWorkspaceSymbolProvider: (provider) => {
 				log.providers.push({ kind: 'workspaceSymbol', provider });
 				return disposable();
@@ -582,8 +586,15 @@ export function createVscode() {
 		},
 
 		WorkspaceEdit: class WorkspaceEdit {
-			replace() {}
-			insert() {}
+			constructor() {
+				this.edits = [];
+			}
+			replace(uri, range, newText) {
+				this.edits.push({ uri, range, newText });
+			}
+			insert(uri, position, newText) {
+				this.edits.push({ uri, position, newText, insert: true });
+			}
 			delete() {}
 		},
 

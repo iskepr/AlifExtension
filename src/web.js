@@ -2026,6 +2026,177 @@ function registerDiagnostics(context) {
 	}
 }
 
+// ---------- تلميحات أسماء المعاملات ----------
+
+const INLAY_SETTING = 'inlayHints.parameterNames';
+
+function inlayHintsEnabled() {
+	const config = vscode.workspace.getConfiguration('alif');
+	const value = config && typeof config.get === 'function' ? config.get(INLAY_SETTING, true) : true;
+	return value !== false;
+}
+
+// أسماء معاملات الدوال المعرّفة في الملف، من سطر التعريف نفسه
+function functionParametersOf(code) {
+	const functions = new Map();
+	for (let i = 0; i < code.length; i++) {
+		const match = /^دالة\s+([\u0600-\u06FFa-zA-Z0-9_]+)\s*\(/.exec(leadingTrim(code[i]));
+		if (!match) {
+			continue;
+		}
+		const openIndex = code[i].indexOf('(', indentOf(code[i]) + match[0].length - 1);
+		const inside = openIndex === -1 ? null : argumentsInside(code[i], openIndex);
+		if (inside === null) {
+			continue;
+		}
+		const names = [];
+		for (const param of splitParameters(inside)) {
+			const name = identifiersOf(param)[0];
+			// معامل متغيّر العدد مش بنقدر نوزّعه على القيم، فبنسيب الدالة كلها
+			if (!name || param.startsWith('...')) {
+				names.length = 0;
+				break;
+			}
+			names.push(name);
+		}
+		if (names.length) {
+			functions.set(match[1], names);
+		}
+	}
+	return functions;
+}
+
+// حدود كل قيمة جوه النداء على نفس السطر، أو null لو النداء مش مقفول في السطر
+function argumentSpans(line, openIndex) {
+	const spans = [];
+	let depth = 0;
+	let start = openIndex + 1;
+	for (let i = openIndex + 1; i < line.length; i++) {
+		const ch = line[i];
+		if (ch === '(' || ch === '[' || ch === '{') {
+			depth++;
+			continue;
+		}
+		if (ch === ')' || ch === ']' || ch === '}') {
+			if (depth === 0) {
+				pushArgumentSpan(spans, line, start, i);
+				return spans;
+			}
+			depth--;
+			continue;
+		}
+		if (depth === 0 && (ch === ',' || ch === '،')) {
+			pushArgumentSpan(spans, line, start, i);
+			start = i + 1;
+		}
+	}
+	return null;
+}
+
+function pushArgumentSpan(spans, line, start, end) {
+	while (start < end && /\s/.test(line[start])) {
+		start++;
+	}
+	while (end > start && /\s/.test(line[end - 1])) {
+		end--;
+	}
+	if (end > start) {
+		spans.push({ start, end });
+	}
+}
+
+function makeInlayHint(line, character, label) {
+	const position = new vscode.Position(line, character);
+	const hint =
+		typeof vscode.InlayHint === 'function'
+			? new vscode.InlayHint(position, `${label}:`)
+			: { position, label: `${label}:` };
+	hint.paddingRight = true;
+	if (vscode.InlayHintKind && typeof vscode.InlayHintKind.Parameter === 'number') {
+		hint.kind = vscode.InlayHintKind.Parameter;
+	}
+	return hint;
+}
+
+function parameterNameHints(document, range) {
+	const lines = document.getText().split(/\r?\n/);
+	const code = lines.map((line) => maskCode(line));
+	const functions = functionParametersOf(code);
+	const hints = [];
+	if (!functions.size) {
+		return hints;
+	}
+	const first = range && range.start ? Math.max(0, range.start.line) : 0;
+	const last = range && range.end ? Math.min(code.length - 1, range.end.line) : code.length - 1;
+	for (let i = first; i <= last; i++) {
+		if (!code[i].includes('(') || /^(?:دالة|صنف)\s/.test(leadingTrim(lines[i]))) {
+			continue;
+		}
+		const callPattern = /([\u0600-\u06FFa-zA-Z0-9_]+)\s*\(/g;
+		let found;
+		while ((found = callPattern.exec(code[i])) !== null) {
+			const params = functions.get(found[1]);
+			if (!params) {
+				continue;
+			}
+			const spans = argumentSpans(code[i], found.index + found[0].length - 1);
+			if (!spans) {
+				continue;
+			}
+			// لو النداء مكتوب بأسماء المعاملات، الترتيب مش هو ترتيب التعريف فمنسيب النداء كله
+			const named = spans.some((span) => /^[\u0600-\u06FFa-zA-Z0-9_]+\s*=(?!=)/.test(lines[i].slice(span.start, span.end)));
+			if (named) {
+				continue;
+			}
+			for (let index = 0; index < spans.length && index < params.length; index++) {
+				hints.push(makeInlayHint(i, spans[index].start, params[index]));
+			}
+		}
+	}
+	return hints;
+}
+
+function registerInlayHints(context) {
+	const provider = {
+		provideInlayHints(document, range) {
+			if (document.languageId !== 'alif' || !inlayHintsEnabled() || document.lineCount > 20000) {
+				return [];
+			}
+			return parameterNameHints(document, range);
+		},
+	};
+	const selector = 'alif';
+	let registration = null;
+	// الإعداد بيقفل الميزة فعلًا: بنشيل التسجيل بدل ما نسيب التلميحات تترسم
+	const sync = () => {
+		const wanted = inlayHintsEnabled();
+		if (wanted && !registration) {
+			registration = vscode.languages.registerInlayHintsProvider(selector, provider);
+		} else if (!wanted && registration) {
+			registration.dispose();
+			registration = null;
+		}
+	};
+	sync();
+	context.subscriptions.push(
+		new vscode.Disposable(() => {
+			if (registration) {
+				registration.dispose();
+				registration = null;
+			}
+		})
+	);
+	if (typeof vscode.workspace.onDidChangeConfiguration === 'function') {
+		context.subscriptions.push(
+			vscode.workspace.onDidChangeConfiguration((event) => {
+				if (!event || typeof event.affectsConfiguration !== 'function' || event.affectsConfiguration('alif.inlayHints')) {
+					sync();
+				}
+			})
+		);
+	}
+}
+
 // ---------- التشغيل ----------
 
 let terminal = null;
@@ -2563,6 +2734,10 @@ function activate(context) {
 	// التشخيصات اتضافت في 1.22: بتتسجل بس لو موجودة، وباقي الميزات بتفضل شغالة
 	if (typeof vscode.languages.createDiagnosticCollection === 'function' && typeof vscode.Diagnostic === 'function') {
 		registerDiagnostics(context);
+	}
+	// التلميحات اتضافت في 1.72: بتتسجل بس لو موجودة
+	if (typeof vscode.languages.registerInlayHintsProvider === 'function' && typeof vscode.Position === 'function') {
+		registerInlayHints(context);
 	}
 	context.subscriptions.push(registerRunCommand());
 	context.subscriptions.push(registerStopCommand());

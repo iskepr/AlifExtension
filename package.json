@@ -172,6 +172,11 @@
           "default": "alif",
           "scope": "machine-overridable",
           "markdownDescription": "مسار مفسّر الف. الافتراضي `alif` يعني إنه موجود في `PATH`. بيتستخدم في أمر \"تشغيل الملف\" على الديسكتوب بس."
+        },
+        "alif.inlayHints.parameterNames": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "يعرض اسم المعامل جنب القيمة في نداء الدوال المعرّفة في نفس الملف، عشان تعرف كل قيمة رايحة فين من غير ما ترجع للتعريف. اقفله لو التلميحات بتبهدل الكود."
         }
       }
     },

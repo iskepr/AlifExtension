@@ -288,6 +288,10 @@ export function createVscode() {
 				log.providers.push({ kind: 'references', selector, provider });
 				return disposable();
 			},
+			registerInlayHintsProvider: (selector, provider) => {
+				log.providers.push({ kind: 'inlayHint', selector, provider });
+				return disposable();
+			},
 			createDiagnosticCollection: (name) => {
 				const collection = {
 					name,
@@ -355,6 +359,18 @@ export function createVscode() {
 			compareTo(other) {
 				if (this.line !== other.line) return this.line - other.line;
 				return this.character - other.character;
+			}
+		},
+
+		InlayHintKind: { Type: 1, Parameter: 2 },
+
+		InlayHint: class InlayHint {
+			constructor(position, label, kind) {
+				this.position = position;
+				this.label = label;
+				this.kind = kind;
+				this.paddingLeft = false;
+				this.paddingRight = false;
 			}
 		},
 

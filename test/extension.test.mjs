@@ -1260,6 +1260,7 @@ test('خط الأساس: كل أمر في المانيفست متسجل، ومف
 			'documentSymbol',
 			'formatting',
 			'hover',
+			'inlayHint',
 			'references',
 			'rename',
 			'signatureHelp',
@@ -1495,5 +1496,59 @@ test('إجراءات الكود: استيراد ناقص، استيراد غير
 		organize.edit.edits.map((item) => item.newText),
 		['استورد أ.حزمة', 'استورد الرياضيات'],
 		'ترتيب الاستيرادات غلط'
+	);
+});
+
+test('تلميحات أسماء المعاملات بتظهر عند النداء وبتتقفل من الإعدادات', () => {
+	const { log } = activate();
+	const provider = log.providers.find((entry) => entry.kind === 'inlayHint');
+	assert.ok(provider, 'مفيش provider لتلميحات أسماء المعاملات');
+
+	const lines = [
+		'دالة رسم (س، عرض = 10)',
+		'\tاطبع(س، عرض)',
+		'رسم(س، 20)',
+		'رسم(عرض = 5, س)',
+		'رسم(',
+		'\tس',
+		')',
+		'رسم(س)',
+	];
+	const document = {
+		languageId: 'alif',
+		lineCount: lines.length,
+		uri: { scheme: 'file', fsPath: '/tmp/hints.alif', toString: () => 'file:///tmp/hints.alif' },
+		getText: () => lines.join('\n'),
+	};
+	const hintsOf = (range) => provider.provider.provideInlayHints(document, range);
+
+	const all = hintsOf({ start: { line: 0 }, end: { line: lines.length - 1 } });
+	assert.deepEqual(
+		all.map((hint) => [hint.position.line, hint.position.character, hint.label]),
+		[
+			[2, 4, 'س:'],
+			[2, 7, 'عرض:'],
+			[7, 4, 'س:'],
+		],
+		'التلميحات ظهرت في مكان غلط أو عددها غلط'
+	);
+	assert.equal(all[0].kind, 2, 'نوع التلميح مش معامل');
+	assert.equal(all[0].paddingRight, true, 'التلميح مش مفصول عن القيمة بمسافة');
+
+	// المدى بيمشي على الأسطر المطلوبة بس
+	assert.equal(hintsOf({ start: { line: 2 }, end: { line: 2 } }).length, 2, 'تصفية المدى مش شغالة');
+
+	// الإعداد بيقفل الميزة
+	log.configuration = { 'inlayHints.parameterNames': false };
+	assert.equal(
+		hintsOf({ start: { line: 0 }, end: { line: lines.length - 1 } }).length,
+		0,
+		'إعداد التلميحات مش بيقفلها'
+	);
+	log.configuration = {};
+	assert.equal(
+		hintsOf({ start: { line: 0 }, end: { line: lines.length - 1 } }).length,
+		3,
+		'التلميحات مش راجعة بعد ما الإعداد اتفتح تاني'
 	);
 });

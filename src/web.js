@@ -346,7 +346,11 @@ const DEDENT_KEYWORDS = ['والا', 'اواذا', 'خلل', 'نهاية'];
 function startsWithKeyword(line, keywords) {
 	const trimmed = line.trim();
 	return keywords.some(
-		(k) => trimmed === k || trimmed.startsWith(k + ' ') || trimmed.startsWith(k + '(')
+		(k) =>
+			trimmed === k ||
+			trimmed.startsWith(k + ' ') ||
+			trimmed.startsWith(k + '(') ||
+			trimmed.startsWith(k + ':')
 	);
 }
 

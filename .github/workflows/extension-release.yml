@@ -43,7 +43,7 @@ env:
   PACKAGE_FILE: "package.json"
   CHANGELOG_FILE: "CHANGELOG.md"
   TAG_PREFIX: "aliflang-v"
-  NODE_VERSION: "20"
+  NODE_VERSION: "22"
 
 jobs:
   # ====================================================

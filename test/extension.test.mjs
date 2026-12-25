@@ -143,7 +143,13 @@ test('الإضافة بتسجّل الـproviders واللغة اللي الما
 });
 
 test('تشغيل الملف بيمشي على المسار الصح، والمثال اللي بيفتحه صالح', async () => {
-	const fakeChild = { spawnSync: () => ({ error: null }) };
+	const probes = [];
+	const fakeChild = {
+		spawnSync: (name, args, options) => {
+			probes.push({ name, args, options });
+			return { error: null };
+		},
+	};
 	const { log, api } = activate({ child_process: fakeChild });
 	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
 
@@ -161,6 +167,10 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	// ديسكتوب: مفسّر محلي في تيرمنال، والمسار مقتبس صح
 	api.env.uiKind = api.UIKind.Desktop;
 	await command('alif.runCode')();
+	assert.equal(probes.length, 1, 'المفسّر اتفحصش');
+	assert.equal(probes[0].name, 'alif', 'المفسّر الأول لازم يكون اللي في الإعداد');
+	assert.deepEqual(probes[0].args, ['--version'], 'فحص المفسّر لازم يكون بـ--version');
+	assert.equal(probes[0].options.timeout, 4000, 'فحص المفسّر لازم يكون بمهلة 4000ms');
 	assert.equal(log.terminals.length, 1, 'التشغيل على الديسكتوب مفتحش تيرمنال');
 	assert.deepEqual(log.terminals[0].sent, ["'alif' '/tmp/my \"file\".alif'"], 'أمر التشغيل مش مقتبس صح');
 
@@ -187,6 +197,22 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	assert.equal(log.terminals.length, 2, 'مسار المتصفح فتح تيرمنال');
 	assert.equal(log.outputs.length, 1, 'مسار المتصفح مفتحش لوحة المخرجات');
 	assert.match(log.outputs[0].name, /الف/);
+	assert.match(
+		log.outputs[0].lines.join('\n'),
+		/WebSocket/,
+		'رسالة غياب WebSocket مش ظاهرة للمستخدم'
+	);
+
+	// فاتحة بلوك بالنقطتين (زي المقاطع) لازم تتعرّف عليها التشخيصات
+	const fakeDocument = {
+		languageId: 'alif',
+		lineCount: 2,
+		uri: { scheme: 'file', fsPath: '/tmp/s.alif', toString: () => 'file:///tmp/s.alif' },
+		getText: () => 'حاول:\nاطبع("تم")',
+	};
+	log.handlers.onDidOpen(fakeDocument);
+	const lastSet = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+	assert.equal(lastSet.items.length, 1, 'فاتحة بلوك بنقطتين مش متعرّفة عليها التشخيصات');
 
 	// المثال اللي بيتم فتحه هو نفس البرنامج اللي في src/web.js
 	await command('alif.openSample')();

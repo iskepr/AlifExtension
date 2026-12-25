@@ -47,6 +47,7 @@ export function createVscode() {
 		outputs: [],
 		terminals: [],
 		opened: [],
+		handlers: {},
 		unknown: [],
 	};
 
@@ -88,8 +89,9 @@ export function createVscode() {
 			createOutputChannel: (name) => {
 				const channel = {
 					name,
-					append: () => {},
-					appendLine: () => {},
+					lines: [],
+					append: (text) => channel.lines.push(String(text)),
+					appendLine: (text) => channel.lines.push(String(text)),
 					replace: () => {},
 					clear: () => {},
 					show: () => {},
@@ -199,7 +201,10 @@ export function createVscode() {
 				createDirectory: async () => {},
 			},
 			onDidChangeTextDocument: () => record(log.listeners, 'onDidChangeTextDocument'),
-			onDidOpenTextDocument: () => record(log.listeners, 'onDidOpenTextDocument'),
+			onDidOpenTextDocument: (callback) => {
+				log.handlers.onDidOpen = callback;
+				return record(log.listeners, 'onDidOpenTextDocument');
+			},
 			onDidCloseTextDocument: () => record(log.listeners, 'onDidCloseTextDocument'),
 			onDidSaveTextDocument: () => record(log.listeners, 'onDidSaveTextDocument'),
 			onDidChangeConfiguration: () => record(log.listeners, 'onDidChangeConfiguration'),
@@ -246,9 +251,10 @@ export function createVscode() {
 			createDiagnosticCollection: (name) => {
 				const collection = {
 					name,
-					set: () => {},
+					sets: [],
+					set: (uri, items) => collection.sets.push({ uri, items }),
 					delete: () => {},
-					clear: () => {},
+					clear: () => collection.sets.push({ uri: null, items: [] }),
 					dispose: () => {},
 				};
 				log.diagnostics.push(collection);

@@ -1136,3 +1136,31 @@ test('مخطط الملف بيرجّع الدوال والأصناف والمت�
 		'التعليقات اتفهمت كتعريفات'
 	);
 });
+
+// أقل نسخة معلنة في المانيفست هي اللي بيتشحن عليها الملف، فممنوع أي صيغة أو API أحدث منها.
+// VS Code 1.14 = Electron 1.7 / Chrome 58، فمفيش Unicode property escapes ولا lookbehind
+// ولا optional chaining ولا nullish coalescing ولا أي API اتضافت بعد Chrome 58.
+test('الملف اللي بيتشحن ما فيهوش صيغة ولا API أحدث من أقل نسخة معلنة', () => {
+	const source = read('src/web.js');
+	const forbidden = [
+		['\\p{', 'Unicode property escapes (Chrome 64)'],
+		['(?<=', 'lookbehind (Chrome 62)'],
+		['(?<!', 'negative lookbehind (Chrome 62)'],
+		['(?<', 'named capture groups (Chrome 64)'],
+		['?.', 'optional chaining (Chrome 80)'],
+		['??', 'nullish coalescing (Chrome 80)'],
+		['||=', 'logical assignment (Chrome 85)'],
+		['&&=', 'logical assignment (Chrome 85)'],
+		['globalThis', 'globalThis (Chrome 71)'],
+		['replaceAll(', 'String.replaceAll (Chrome 85)'],
+		['Object.fromEntries', 'Object.fromEntries (Chrome 73)'],
+		['Object.hasOwn', 'Object.hasOwn (Chrome 93)'],
+		['structuredClone', 'structuredClone (Chrome 98)'],
+		['allSettled', 'Promise.allSettled (Chrome 76)'],
+		['flatMap(', 'Array.flatMap (Chrome 69)']
+	];
+	for (const [pattern, label] of forbidden) {
+		assert.equal(source.includes(pattern), false, 'الملف اللي بيتشحن فيه ' + label + ' (' + pattern + ')');
+	}
+	assert.doesNotThrow(() => new Function(source), 'الملف مش بيتحلل');
+});

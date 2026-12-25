@@ -182,15 +182,20 @@ function docsParagraphFor(word) {
 		return null;
 	}
 	const text = docsCache.text;
-	const pattern = new RegExp(
-		'(?<![\\u0600-\\u06FF\\w])' + escapeRegExp(word) + '(?![\\u0600-\\u06FF\\w])'
-	);
-	const found = pattern.exec(text);
-	if (!found) {
+	// بحث بالكلمة بين حدود كلمات، من غير lookbehind لأنها محتاجة محرّك أحدث من أقل نسخة معلنة
+	const isWordChar = (ch) => !!ch && /[\u0600-\u06FFa-zA-Z0-9_]/.test(ch);
+	let found = -1;
+	for (let index = text.indexOf(word); index !== -1; index = text.indexOf(word, index + 1)) {
+		if (!isWordChar(text[index - 1]) && !isWordChar(text[index + word.length])) {
+			found = index;
+			break;
+		}
+	}
+	if (found === -1) {
 		return null;
 	}
-	const before = text.lastIndexOf('\n\n', found.index);
-	const after = text.indexOf('\n\n', found.index + word.length);
+	const before = text.lastIndexOf('\n\n', found);
+	const after = text.indexOf('\n\n', found + word.length);
 	const start = before === -1 ? 0 : before + 2;
 	const end = after === -1 ? text.length : after;
 	let paragraph = text.slice(start, end).trim();
@@ -1827,10 +1832,9 @@ function stripEcho(text) {
 	if (!text) {
 		return text;
 	}
-	return text
-		.split(/(?<=\n)/)
-		.filter((line) => !ECHO_LINE.test(line.replace(/\r?\n$/, '')))
-		.join('');
+	// تقسيم بعد كل سطر جديد من غير lookbehind، لأنها محتاجة محرّك أحدث من أقل نسخة معلنة
+	const lines = text.match(/[^\n]*\n|[^\n]+/g) || [];
+	return lines.filter((line) => !ECHO_LINE.test(line.replace(/\r?\n$/, ''))).join('');
 }
 
 function handleFrame(raw, editor, output, source) {

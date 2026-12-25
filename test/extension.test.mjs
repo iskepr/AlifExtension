@@ -1167,3 +1167,107 @@ test('الملف اللي بيتشحن ما فيهوش صيغة ولا API أح�
 	}
 	assert.doesNotThrow(() => new Function(source), 'الملف مش بيتحلل');
 });
+
+// ===== خط الأساس: تستات بتثبّت سلوك الإضافة الحالي، عشان أي بند جديد يكسر حاجة قديمة يبان =====
+
+test('خط الأساس: كل أمر في المانيفست متسجل، ومفيش providers ناقصة', () => {
+	const { log } = activate();
+	const declared = (contributes.commands || []).map((entry) => entry.command).sort();
+	const registered = log.commands.map((entry) => entry.id).sort();
+	assert.deepEqual(registered, declared, 'الأوامر المسجلة مش زي اللي المانيفست بيعلنها');
+
+	const kinds = [...new Set(log.providers.map((provider) => provider.kind))].sort();
+	assert.deepEqual(
+		kinds,
+		[
+			'completion',
+			'definition',
+			'documentSymbol',
+			'formatting',
+			'hover',
+			'references',
+			'signatureHelp'
+		],
+		'مجموعة الـproviders اتغيرت'
+	);
+});
+
+test('خط الأساس: المقاطع 36، وكل مقطع له prefix وbody ووصف', () => {
+	const snippets = JSON.parse(read('src', 'snippets', 'alif.json'));
+	const names = Object.keys(snippets);
+	assert.equal(names.length, 36, 'عدد المقاطع اتغير');
+	for (const name of names) {
+		const snippet = snippets[name];
+		assert.ok(snippet.prefix, 'مقطع من غير prefix: ' + name);
+		assert.ok(snippet.body, 'مقطع من غير body: ' + name);
+		assert.ok(snippet.description, 'مقطع من غير وصف: ' + name);
+	}
+	for (const prefix of ['دالة', 'اذا', 'لاجل', 'صنف', 'حاول']) {
+		assert.ok(
+			names.some((name) => String(snippets[name].prefix).startsWith(prefix)),
+			'مقطع أساسي ناقص: ' + prefix
+		);
+	}
+});
+
+test('خط الأساس: الإكمال بيجيب أسماء المستخدمة وكلمات اللغة بشرحها', () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild });
+	const document = fakeDocument(api, 'س = 5\nاطبع(س)\n', '/ws/إكمال.alif');
+	const items = providerOf(log, 'completion').provideCompletionItems(document, new api.Position(1, 0));
+	const byLabel = (label) => items.find((item) => String(item.label) === label);
+
+	assert.ok(byLabel('س'), 'اسم المستخدم مش في الإكمال');
+	assert.equal(byLabel('س').kind, api.CompletionItemKind.Variable, 'نوع اسم المستخدم غلط');
+	for (const keyword of ['اذا', 'لاجل', 'ارجع']) {
+		const item = byLabel(keyword);
+		assert.ok(item, 'كلمة اللغة مش في الإكمال: ' + keyword);
+		assert.equal(item.kind, api.CompletionItemKind.Keyword, 'نوع كلمة اللغة غلط: ' + keyword);
+		assert.ok(item.documentation, 'كلمة اللغة من غير شرح: ' + keyword);
+	}
+});
+
+test('خط الأساس: التشخيصات بتنبّه على التزحزح بس', () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild });
+	const bad = fakeDocument(api, 'اذا صحيح\nاطبع(1)\n', '/ws/سيء.alif');
+	const good = fakeDocument(api, 'اذا صحيح\n    اطبع(1)\n', '/ws/سليم.alif');
+	const run = (document) => {
+		log.handlers.onDidOpen(document);
+		const last = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return last.items;
+	};
+	assert.equal(run(bad).length, 1, 'التشخيص مش بينبّه على البلوك اللي مش متزحزح');
+	assert.equal(run(good).length, 0, 'فيه تشخيص على كود سليم');
+});
+
+test('خط الأساس: الهوفر بيعرض شرح الكلمة، وتعريف المكتبة المدمجة بيروح لسطر الاستيراد', async () => {
+	const files = { '/ws/مكتبة.alif': 'استورد الرياضيات\n\nدالة مرحبا():\n    اطبع(1)\n' };
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
+	const document = fakeDocument(api, files['/ws/مكتبة.alif'], '/ws/مكتبة.alif');
+
+	const hover = providerOf(log, 'hover').provideHover(document, { line: 2, character: 1 });
+	assert.ok(hover, 'مفيش شرح عند المرور على كلمة من كلمات اللغة');
+	assert.ok(String(hover.contents.value).length > 10, 'الشرح فاضي');
+
+	const definition = await providerOf(log, 'definition').provideDefinition(document, new api.Position(0, 8));
+	assert.ok(definition, 'تعريف المكتبة المدمجة مش راجع حاجة');
+	const location = Array.isArray(definition) ? definition[0] : definition;
+	assert.ok(location && location.uri, 'التعريف مش فيه مسار');
+});
+
+test('خط الأساس: شريط الحالة والتنسيق زي ما هما', () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => {
+		vscodeApi.env.uiKind = vscodeApi.UIKind.Desktop;
+	});
+	assert.ok(log.statusBar.length >= 1, 'مفيش شريط حالة');
+	// شريط الحالة موجود؛ سلوك الإصدار نفسه متغطي في تست شريط الحالة بتاع الإصدار
+	assert.ok('text' in log.statusBar[0], 'شريط الحالة مش متسجل');
+
+	const messy = fakeDocument(api, 'س = 1   \n\n\n\nص = 2\n', '/ws/تنسيق.alif');
+	const edits = providerOf(log, 'formatting').provideDocumentFormattingEdits(messy);
+	assert.equal(edits.length, 1, 'التنسيق مش راجع تعديل واحد');
+	assert.equal(edits[0].newText, 'س = 1\n\nص = 2\n', 'ناتج التنسيق اتغير');
+});

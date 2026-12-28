@@ -2183,6 +2183,8 @@ function webEditor(text, anchor, active) {
 			new web.api.Position(anchor[0], anchor[1]),
 			new web.api.Position(active[0], active[1])
 		),
+		setDecorations: () => {},
+		revealRange: () => {},
 	};
 	return web;
 }
@@ -2282,7 +2284,7 @@ test('على الديسكتوب الكود المحدد بيتكتب في ملف
 	assert.equal(saves, 0, 'تشغيل المحدد حفظ الملف الأصلي من غير داعي');
 	assert.equal(log.terminals.length, 1, 'تشغيل المحدد مفتحش تيرمنال');
 	assert.equal(written.length, 1, 'مفيش ملف مؤقت اتكتب للكود المحدد');
-	assert.match(written[0].path, /alif-selection\.alif$/, 'اسم ملف التشغيل المؤقت غلط');
+	assert.match(written[0].path, /alif-selection-\d+\.alif$/, 'اسم ملف التشغيل المؤقت غلط');
 	assert.equal(written[0].text, 'اطبع(', 'ملف التشغيل المؤقت مش فيه التحديد بس');
 	const sent = log.terminals[0].sent[0] || '';
 	assert.ok(sent.indexOf(written[0].path) !== -1, 'مسار الملف المؤقت مش في أمر التشغيل');
@@ -2296,4 +2298,106 @@ test('المانيفست بيعلن أمر تشغيل المحدد بمفتاح�
 	assert.ok(key, 'أمر تشغيل المحدد مالوش مفتاح');
 	assert.equal(key.key, 'alt+shift+e', 'مفتاح تشغيل المحدد غلط');
 	assert.equal(key.when, 'editorLangId == alif', 'مفتاح تشغيل المحدد لازم يكون لملفات ألف بس');
+});
+
+test('كل تشغيل محدد بياخد ملف مؤقت باسم مختلف', async () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const written = [];
+	const { log, api } = activate(
+		{ child_process: fakeChild },
+		(stub) => {
+			stub.workspace.fs.writeFile = async (target, bytes) => {
+				written.push({ path: target.fsPath || target.path, text: new TextDecoder().decode(bytes) });
+			};
+		},
+		{ globalStorageUri: { path: '/storage/alif', fsPath: '/storage/alif' } }
+	);
+	api.env.uiKind = api.UIKind.Desktop;
+	const document = fakeDocument(api, 'اطبع("أ")\nاطبع("ب")', '/ws/برنامج.alif');
+	api.window.activeTextEditor = {
+		document,
+		selection: new api.Selection(new api.Position(0, 0), new api.Position(0, 5)),
+	};
+	await runSelectionOf(log)();
+	await runSelectionOf(log)();
+	assert.equal(written.length, 2, 'تشغيلين مش كتبوا ملفين');
+	assert.notEqual(written[0].path, written[1].path, 'تشغيلين متزامنين بيكتبوا نفس الملف المؤقت');
+	assert.equal(written[1].text, 'اطبع(', 'التشغيل التاني كتب نص غلط');
+});
+
+test('من غير Uri للتخزين الإضافة بتستخدم المسار القديم', async () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const written = [];
+	const { log, api } = activate(
+		{ child_process: fakeChild },
+		(stub) => {
+			stub.workspace.fs.writeFile = async (target, bytes) => {
+				written.push({ path: target.fsPath || target.path, text: new TextDecoder().decode(bytes) });
+			};
+		},
+		{ globalStoragePath: '/legacy/alif' }
+	);
+	api.env.uiKind = api.UIKind.Desktop;
+	const document = fakeDocument(api, 'اطبع("أ")', '/ws/برنامج.alif');
+	api.window.activeTextEditor = {
+		document,
+		selection: new api.Selection(new api.Position(0, 0), new api.Position(0, 3)),
+	};
+	await runSelectionOf(log)();
+	assert.equal(written.length, 1, 'من غير Uri للتخزين مفيش ملف مؤقت اتكتب');
+	assert.match(written[0].path, /^\/legacy\/alif\/alif-selection-\d+\.alif$/, 'المسار القديم مش مستخدم');
+});
+
+test('ملفات التشغيل المؤقتة بتتشال لما الإضافة تتقفل', async () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const written = [];
+	const deleted = [];
+	const { extension, log, api } = activate(
+		{ child_process: fakeChild },
+		(stub) => {
+			stub.workspace.fs.writeFile = async (target) => {
+				written.push(target.fsPath || target.path);
+			};
+			stub.workspace.fs.delete = async (target) => {
+				deleted.push(target.fsPath || target.path);
+			};
+		},
+		{ globalStorageUri: { path: '/storage/alif', fsPath: '/storage/alif' } }
+	);
+	api.env.uiKind = api.UIKind.Desktop;
+	const document = fakeDocument(api, 'اطبع("أ")', '/ws/برنامج.alif');
+	api.window.activeTextEditor = {
+		document,
+		selection: new api.Selection(new api.Position(0, 0), new api.Position(0, 3)),
+	};
+	await runSelectionOf(log)();
+	assert.equal(written.length, 1, 'مفيش ملف مؤقت اتكتب');
+	await extension.deactivate();
+	assert.deepEqual(deleted, written, 'ملف التشغيل المؤقت فضل بعد إغلاق الإضافة');
+});
+
+test('خطأ في التحديد بيتحول لسطر الملف الأصلي', async () => {
+	const web = webEditor('اطبع("أ")\nاطبع("ب")\nاطبع("ج")\nاطبع("د")', [2, 0], [2, 5]);
+	const socket = recordingSockets();
+	try {
+		await runSelectionOf(web.log)();
+		socket.sockets[0].onmessage({ data: JSON.stringify({ type: 'error', text: 'خطأ في السطر 1' }) });
+	} finally {
+		socket.restore();
+	}
+	const editor = web.api.window.activeTextEditor;
+	assert.equal(editor.selection.active.line, 2, 'خطأ التحديد بيتحسب على سطر الملف الغلط');
+});
+
+test('خطأ في تشغيل الملف كله بيفضل على سطره', async () => {
+	const web = webEditor('اطبع("أ")\nاطبع("ب")\nاطبع("ج")', [0, 0], [0, 0]);
+	const socket = recordingSockets();
+	try {
+		await web.log.commands.find((command) => command.id === 'alif.runCode').callback();
+		socket.sockets[0].onmessage({ data: JSON.stringify({ type: 'error', text: 'خطأ في السطر 3' }) });
+	} finally {
+		socket.restore();
+	}
+	const editor = web.api.window.activeTextEditor;
+	assert.equal(editor.selection.active.line, 2, 'خطأ تشغيل الملف اتحرك لسطر غلط');
 });

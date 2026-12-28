@@ -2959,10 +2959,11 @@ function selectionSource(editor) {
 	const selection = editor.selection;
 	const selected = selection ? document.getText(selection) : '';
 	if (selected && selected.trim()) {
-		return selected;
+		const start = selection.start || selection.active;
+		return { text: selected, line: start ? start.line : 0 };
 	}
 	const line = selection && selection.active ? selection.active.line : 0;
-	return document.lineAt(line).text;
+	return { text: document.lineAt(line).text, line: line };
 }
 
 function registerRunSelectionCommand(context) {
@@ -2975,16 +2976,16 @@ function registerRunSelectionCommand(context) {
 		if (!ensureRunAllowed()) {
 			return;
 		}
-		const source = selectionSource(editor);
-		if (!source.trim()) {
+		const snippet = selectionSource(editor);
+		if (!snippet.text.trim()) {
 			vscode.window.showInformationMessage('حدّد كود أو حط المؤشر على سطر فيه كود الأول.');
 			return;
 		}
 		if (isWeb()) {
-			await runInBrowser(editor, source);
+			await runInBrowser(editor, snippet.text, snippet.line);
 			return;
 		}
-		await runOnDesktop(editor, source, context);
+		await runOnDesktop(editor, snippet.text, context);
 	});
 }
 
@@ -3045,12 +3046,52 @@ function runTerminal() {
 }
 
 // المفسّر المحلي بياخد مسار ملف، فالكود المحدد بيتكتب في ملف مؤقت جوه مجلد تخزين الإضافة
-async function writeSelectionFile(context, source) {
-	const base = context && (context.storageUri || context.globalStorageUri);
-	if (!base || !vscode.Uri || typeof vscode.Uri.joinPath !== 'function') {
+const SELECTION_FILES_MAX = 5;
+let selectionRunId = 0;
+let selectionFiles = [];
+
+function storageFolder(context) {
+	if (!context) {
 		return null;
 	}
-	const uri = vscode.Uri.joinPath(base, 'alif-selection.alif');
+	if (context.storageUri || context.globalStorageUri) {
+		return context.storageUri || context.globalStorageUri;
+	}
+	// الإصدارات اللي فيها globalStoragePath بس (قبل 1.48) بنلف مسارها في Uri هنا
+	return context.globalStoragePath && vscode.Uri ? vscode.Uri.file(context.globalStoragePath) : null;
+}
+
+function joinSelectionUri(folder, name) {
+	if (typeof vscode.Uri.joinPath === 'function') {
+		return vscode.Uri.joinPath(folder, name);
+	}
+	const base = String(folder && folder.fsPath ? folder.fsPath : folder).replace(/[\\/]+$/, '');
+	return vscode.Uri.file(base + '/' + name);
+}
+
+async function removeSelectionFile(uri) {
+	if (!uri || !vscode.workspace.fs || typeof vscode.workspace.fs.delete !== 'function') {
+		return;
+	}
+	try {
+		await vscode.workspace.fs.delete(uri, { useTrash: false });
+	} catch (error) {
+		// الملف مش موجود أصلاً، مفيش حاجة تتشال
+	}
+}
+
+async function writeSelectionFile(context, source) {
+	const folder = storageFolder(context);
+	if (!folder || !vscode.Uri || !vscode.workspace.fs || typeof vscode.workspace.fs.writeFile !== 'function') {
+		return null;
+	}
+	// اسم لكل تشغيل عشان تشغيلين متزامنين ما يدوسوش على بعض
+	selectionRunId += 1;
+	const uri = joinSelectionUri(folder, 'alif-selection-' + selectionRunId + '.alif');
+	selectionFiles.push(uri);
+	while (selectionFiles.length > SELECTION_FILES_MAX) {
+		await removeSelectionFile(selectionFiles.shift());
+	}
 	const bytes = new TextEncoder().encode(source);
 	try {
 		await vscode.workspace.fs.writeFile(uri, bytes);
@@ -3059,13 +3100,22 @@ async function writeSelectionFile(context, source) {
 		// مجلد التخزين ممكن يكون لسه ما اتعملش
 		try {
 			if (typeof vscode.workspace.fs.createDirectory === 'function') {
-				await vscode.workspace.fs.createDirectory(base);
+				await vscode.workspace.fs.createDirectory(folder);
 			}
 			await vscode.workspace.fs.writeFile(uri, bytes);
 			return uri;
 		} catch (retry) {
 			return null;
 		}
+	}
+}
+
+// ملفات التشغيل المؤقتة بتتشال لما الإضافة تتقفل، فمفيش حاجة بتتراكم
+async function removeSelectionFiles() {
+	const files = selectionFiles;
+	selectionFiles = [];
+	for (const uri of files) {
+		await removeSelectionFile(uri);
 	}
 }
 
@@ -3272,7 +3322,7 @@ function stopRun() {
 	finishRun(output, 'اتقفل الاتصال. البرنامج بيكمل على السيرفر لحد ما يخلص، مفيش أمر إيقاف في بروتوكول التشغيل.');
 }
 
-function markErrorLine(editor, text) {
+function markErrorLine(editor, text, lineOffset) {
 	if (!editor) {
 		return;
 	}
@@ -3283,7 +3333,8 @@ function markErrorLine(editor, text) {
 	if (!number) {
 		return;
 	}
-	const line = number - 1;
+	// السطر في رسالة الخطأ بيتحسب من أول الكود اللي اتبعت، فبنرجعه لسطر الملف الأصلي
+	const line = number - 1 + (lineOffset || 0);
 	if (!(line >= 0 && line < editor.document.lineCount)) {
 		return;
 	}
@@ -3315,7 +3366,7 @@ function stripEcho(text) {
 	return lines.filter((line) => !ECHO_LINE.test(line.replace(/\r?\n$/, ''))).join('');
 }
 
-function handleFrame(raw, editor, output, source) {
+function handleFrame(raw, editor, output, source, lineOffset) {
 	let frame;
 	try {
 		frame = JSON.parse(raw);
@@ -3337,7 +3388,7 @@ function handleFrame(raw, editor, output, source) {
 	}
 	if (frame.type === 'error') {
 		output.error(text);
-		markErrorLine(editor, text);
+		markErrorLine(editor, text, lineOffset);
 		return;
 	}
 	if (frame.type === 'done') {
@@ -3346,7 +3397,7 @@ function handleFrame(raw, editor, output, source) {
 	}
 }
 
-async function runInBrowser(editor, sourceOverride) {
+async function runInBrowser(editor, sourceOverride, lineOffset) {
 	const output = playgroundChannel();
 	output.show(true);
 	if (playgroundBusy) {
@@ -3380,7 +3431,7 @@ async function runInBrowser(editor, sourceOverride) {
 	}
 	const socket = playgroundSocket;
 	const source = sourceOverride != null ? sourceOverride : editor.document.getText();
-	socket.onmessage = (event) => handleFrame(event.data, editor, output, source);
+	socket.onmessage = (event) => handleFrame(event.data, editor, output, source, lineOffset);
 	socket.onclose = () => {
 		playgroundSocket = null;
 		if (playgroundBusy) {
@@ -3687,6 +3738,7 @@ function deactivate() {
 		terminal.dispose();
 		terminal = null;
 	}
+	return removeSelectionFiles();
 }
 
 module.exports = { activate, deactivate };

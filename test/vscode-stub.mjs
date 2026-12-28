@@ -206,6 +206,7 @@ export function createVscode() {
 				stat: async () => ({ type: 1 }),
 				readDirectory: async () => [],
 				createDirectory: async () => {},
+				delete: async () => {},
 			},
 			onDidChangeTextDocument: () => record(log.listeners, 'onDidChangeTextDocument'),
 			onDidOpenTextDocument: (callback) => {

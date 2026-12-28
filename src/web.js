@@ -2922,6 +2922,19 @@ function registerInlayHints(context) {
 
 let terminal = null;
 
+// فحص الثقة مشترك بين أوامر التشغيل: مجلد مش موثوق يعني مفيش تشغيل خالص
+function ensureRunAllowed() {
+	if (isWorkspaceTrusted()) {
+		return true;
+	}
+	vscode.window.showWarningMessage(
+		hasWorkspaceTrustApi()
+			? 'الإضافة مش بتشغّل كود في مجلد مش موثوق. وثّق المجلد (Trust) الأول وبعدين شغّل.'
+			: 'النسخة دي من VS Code مفيهاش توثيق المجلدات (Workspace Trust، من إصدار 1.56). حدّث VS Code الأول عشان تقدر تشغّل الملف.'
+	);
+	return false;
+}
+
 function registerRunCommand() {
 	return vscode.commands.registerCommand('alif.runCode', async () => {
 		const editor = activeEditor();
@@ -2929,12 +2942,7 @@ function registerRunCommand() {
 			vscode.window.showInformationMessage('افتح ملف الف الأول.');
 			return;
 		}
-		if (!isWorkspaceTrusted()) {
-			vscode.window.showWarningMessage(
-				hasWorkspaceTrustApi()
-					? 'الإضافة مش بتشغّل كود في مجلد مش موثوق. وثّق المجلد (Trust) الأول وبعدين شغّل.'
-					: 'النسخة دي من VS Code مفيهاش توثيق المجلدات (Workspace Trust، من إصدار 1.56). حدّث VS Code الأول عشان تقدر تشغّل الملف.'
-			);
+		if (!ensureRunAllowed()) {
 			return;
 		}
 		if (isWeb()) {
@@ -2945,17 +2953,52 @@ function registerRunCommand() {
 	});
 }
 
-// على الديسكتوب: مفسّر محلي، ومفيش رجوع صامت للسيرفر لو مش موجود
-async function runOnDesktop(editor) {
+// التشغيل الجزئي: التحديد لو موجود، وإلا السطر اللي عليه المؤشر
+function selectionSource(editor) {
 	const document = editor.document;
-	if (document.uri.scheme !== 'file') {
+	const selection = editor.selection;
+	const selected = selection ? document.getText(selection) : '';
+	if (selected && selected.trim()) {
+		return selected;
+	}
+	const line = selection && selection.active ? selection.active.line : 0;
+	return document.lineAt(line).text;
+}
+
+function registerRunSelectionCommand(context) {
+	return vscode.commands.registerCommand('alif.runSelection', async () => {
+		const editor = activeEditor();
+		if (!editor) {
+			vscode.window.showInformationMessage('افتح ملف الف الأول.');
+			return;
+		}
+		if (!ensureRunAllowed()) {
+			return;
+		}
+		const source = selectionSource(editor);
+		if (!source.trim()) {
+			vscode.window.showInformationMessage('حدّد كود أو حط المؤشر على سطر فيه كود الأول.');
+			return;
+		}
+		if (isWeb()) {
+			await runInBrowser(editor, source);
+			return;
+		}
+		await runOnDesktop(editor, source, context);
+	});
+}
+
+// على الديسكتوب: مفسّر محلي، ومفيش رجوع صامت للسيرفر لو مش موجود
+async function runOnDesktop(editor, source, context) {
+	const document = editor.document;
+	if (source == null && document.uri.scheme !== 'file') {
 		vscode.window.showInformationMessage(
 			'المستند ده مش ملف على القرص، فمينفعش يتشغّل بالمفسّر المحلي. احفظه في ملف الأول.'
 		);
 		return;
 	}
 	// المفسّر بيقرا الملف من القرص، فالتعديلات اللي لسه ما اتحفظتش لازم تتحفظ الأول
-	if (document.isUntitled || document.isDirty) {
+	if (source == null && (document.isUntitled || document.isDirty)) {
 		const saved = await document.save();
 		if (!saved) {
 			return;
@@ -2971,11 +3014,26 @@ async function runOnDesktop(editor) {
 		if (choice === 'افتح الإعداد') {
 			vscode.commands.executeCommand('workbench.action.openSettings', 'alif.interpreterPath');
 		} else if (choice === 'شغّل عبر السيرفر') {
-			await runInBrowser(editor);
+			await runInBrowser(editor, source);
 		}
 		return;
 	}
-	// المستخدم ممكن يقفل التيرمنال، فبنفتح واحد جديد بدل ما نستخدم اللي اتقفل
+	const term = runTerminal();
+	// الكود المحدد مش ملف على القرص، فبيتكتب في ملف مؤقت والمفسّر بيشغّله
+	if (source != null) {
+		const uri = await writeSelectionFile(context, source);
+		if (!uri) {
+			vscode.window.showErrorMessage('مش قادر أكتب ملف مؤقت لتشغيل الكود المحدد.');
+			return;
+		}
+		term.sendText(shellQuote(exe) + ' ' + shellQuote(uri.fsPath));
+		return;
+	}
+	term.sendText(shellQuote(exe) + ' ' + shellQuote(document.uri.fsPath));
+}
+
+// المستخدم ممكن يقفل التيرمنال، فبنفتح واحد جديد بدل ما نستخدم اللي اتقفل
+function runTerminal() {
 	if (terminal && vscode.window.terminals && vscode.window.terminals.indexOf(terminal) === -1) {
 		terminal = null;
 	}
@@ -2983,7 +3041,32 @@ async function runOnDesktop(editor) {
 		terminal = vscode.window.createTerminal('الف');
 	}
 	terminal.show();
-	terminal.sendText(shellQuote(exe) + ' ' + shellQuote(document.uri.fsPath));
+	return terminal;
+}
+
+// المفسّر المحلي بياخد مسار ملف، فالكود المحدد بيتكتب في ملف مؤقت جوه مجلد تخزين الإضافة
+async function writeSelectionFile(context, source) {
+	const base = context && (context.storageUri || context.globalStorageUri);
+	if (!base || !vscode.Uri || typeof vscode.Uri.joinPath !== 'function') {
+		return null;
+	}
+	const uri = vscode.Uri.joinPath(base, 'alif-selection.alif');
+	const bytes = new TextEncoder().encode(source);
+	try {
+		await vscode.workspace.fs.writeFile(uri, bytes);
+		return uri;
+	} catch (error) {
+		// مجلد التخزين ممكن يكون لسه ما اتعملش
+		try {
+			if (typeof vscode.workspace.fs.createDirectory === 'function') {
+				await vscode.workspace.fs.createDirectory(base);
+			}
+			await vscode.workspace.fs.writeFile(uri, bytes);
+			return uri;
+		} catch (retry) {
+			return null;
+		}
+	}
 }
 
 // اقتباس آمن لمعاملات الشل: cmd بندبل علامة التنصيص، وباورشل بيلفّ بعلامة واحدة، وشل POSIX كمان
@@ -3263,7 +3346,7 @@ function handleFrame(raw, editor, output, source) {
 	}
 }
 
-async function runInBrowser(editor) {
+async function runInBrowser(editor, sourceOverride) {
 	const output = playgroundChannel();
 	output.show(true);
 	if (playgroundBusy) {
@@ -3296,7 +3379,7 @@ async function runInBrowser(editor) {
 		return;
 	}
 	const socket = playgroundSocket;
-	const source = editor.document.getText();
+	const source = sourceOverride != null ? sourceOverride : editor.document.getText();
 	socket.onmessage = (event) => handleFrame(event.data, editor, output, source);
 	socket.onclose = () => {
 		playgroundSocket = null;
@@ -3591,6 +3674,7 @@ function activate(context) {
 		registerInlayHints(context);
 	}
 	context.subscriptions.push(registerRunCommand());
+	context.subscriptions.push(registerRunSelectionCommand(context));
 	context.subscriptions.push(registerStopCommand());
 	context.subscriptions.push(registerSampleCommand());
 	context.subscriptions.push(registerNewFileCommand());

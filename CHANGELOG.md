@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-28
+
+### أُضيف
+
+- تشغيل المحدد أو السطر الحالي: أمر جديد «تشغيل المحدد أو السطر الحالي» (`Alt+Shift+E`، وفي قائمة النقر بالزر الأيمن) بيشغّل الكود المحدد لو فيه تحديد، ولو مفيش تحديد بيشغّل السطر اللي عليه المؤشر بس. في المتصفح بيتبعت للسيرفر نص المحدد بدل الملف كله، وعلى الديسكتوب بيتكتب في ملف مؤقت والمفسّر المحلي بيشغّله، والملف الأصلي مش بيتحفظ ولا بيتغيّر.
+
 ## [0.8.2] - 2026-12-28
 
 ### أُضيف
@@ -119,7 +125,8 @@
 
 - نسخة الويب من إضافة الديسكتوب: ملف CommonJS واحد، و`editor.rtlAutoDetect` بدل حقن CSS، ومن غير `child_process`.
 
-[Unreleased]: https://github.com/iskepr/AlifExtension/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/iskepr/AlifExtension/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/iskepr/AlifExtension/releases/tag/v0.8.3
 [0.8.2]: https://github.com/iskepr/AlifExtension/releases/tag/v0.8.2
 [0.8.1]: https://github.com/iskepr/AlifExtension/releases/tag/v0.8.1
 [0.8.0]: https://github.com/iskepr/AlifExtension/releases/tag/v0.8.0

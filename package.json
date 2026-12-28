@@ -3,7 +3,7 @@
   "displayName": "ألف: لغة البرمجة العربية",
   "description": "دعم لغة ألف في VS Code: تلوين الشفرة، وشرح الكلمات عند المرور، وإكمال تلقائي، ومساعدة التوقيع، وتنسيق، وتشخيصات، ومقاطع كود، وثيم ليلي، وأيقونات ملفات، ومعاينة من اليمين لليسار.",
   "publisher": "skepr",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "license": "MIT",
   "icon": "imgs/icon.png",
   "homepage": "https://aliflang.org",
@@ -45,6 +45,7 @@
   "activationEvents": [
     "onLanguage:alif",
     "onCommand:alif.runCode",
+    "onCommand:alif.runSelection",
     "onCommand:alif.stopRun",
     "onCommand:alif.openSample",
     "onCommand:alif.formatDocument",
@@ -58,6 +59,12 @@
         "title": "تشغيل الملف",
         "category": "Alif",
         "icon": "$(play)"
+      },
+      {
+        "command": "alif.runSelection",
+        "title": "تشغيل المحدد أو السطر الحالي",
+        "category": "Alif",
+        "icon": "$(run)"
       },
       {
         "command": "alif.stopRun",
@@ -91,6 +98,12 @@
         "when": "editorLangId == alif"
       },
       {
+        "command": "alif.runSelection",
+        "key": "alt+shift+e",
+        "mac": "alt+shift+e",
+        "when": "editorLangId == alif"
+      },
+      {
         "command": "alif.stopRun",
         "key": "alt+shift+s",
         "mac": "alt+shift+s",
@@ -110,9 +123,14 @@
           "group": "0_alif@1"
         },
         {
+          "command": "alif.runSelection",
+          "when": "editorLangId == alif",
+          "group": "0_alif@2"
+        },
+        {
           "command": "alif.stopRun",
           "when": "editorLangId == alif && alif.running",
-          "group": "0_alif@2"
+          "group": "0_alif@3"
         }
       ],
       "editor/context": [
@@ -122,9 +140,14 @@
           "group": "alif@1"
         },
         {
-          "command": "alif.formatDocument",
+          "command": "alif.runSelection",
           "when": "editorLangId == alif",
           "group": "alif@2"
+        },
+        {
+          "command": "alif.formatDocument",
+          "when": "editorLangId == alif",
+          "group": "alif@3"
         }
       ]
     },

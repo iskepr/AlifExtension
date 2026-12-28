@@ -2168,3 +2168,132 @@ test('«لكل» موجودة في كل مكان كانت فيه «لاجل»: �
 	assert.equal(item.kind, api.CompletionItemKind.Keyword, '«لكل» مش كلمة مفتاحية في الإكمال');
 	assert.ok(item.documentation, '«لكل» من غير شرح');
 });
+
+// ---------- تشغيل المحدد أو السطر الحالي ----------
+
+// محرر ويب فيه تحديد: من غير تحديد الإضافة المفروض تشغّل السطر الحالي بس
+function webEditor(text, anchor, active) {
+	const web = activate({}, (api) => {
+		api.env.uiKind = api.UIKind.Web;
+	});
+	const document = fakeDocument(web.api, text);
+	web.api.window.activeTextEditor = {
+		document,
+		selection: new web.api.Selection(
+			new web.api.Position(anchor[0], anchor[1]),
+			new web.api.Position(active[0], active[1])
+		),
+	};
+	return web;
+}
+
+// مقبس وهمي بيسجل اللي اتبعت، وبيتصل بعد نفس المهلة اللي الإضافة بتستناها
+function recordingSockets() {
+	const sockets = [];
+	const real = globalThis.WebSocket;
+	class Socket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			sockets.push(this);
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) {
+					this.onopen();
+				}
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	globalThis.WebSocket = Socket;
+	return { sockets, restore: () => (globalThis.WebSocket = real) };
+}
+
+const runSelectionOf = (log) => log.commands.find((command) => command.id === 'alif.runSelection').callback;
+
+test('تشغيل المحدد بيبعت التحديد بس للسيرفر', async () => {
+	const web = webEditor('اطبع("أ")\nاطبع("ب")\nاطبع("ج")', [1, 0], [1, 5]);
+	const socket = recordingSockets();
+	try {
+		await runSelectionOf(web.log)();
+	} finally {
+		socket.restore();
+	}
+	assert.equal(socket.sockets.length, 1, 'تشغيل المحدد مفتحش اتصال واحد بالسيرفر');
+	const frame = JSON.parse(socket.sockets[0].sent[0] || '{}');
+	assert.equal(frame.type, 'run', 'إطار التشغيل مش من نوع run');
+	assert.equal(frame.code, 'اطبع(', 'تشغيل المحدد بعت الملف كله أو السطر كله بدل التحديد');
+});
+
+test('من غير تحديد التشغيل بياخد السطر الحالي بس', async () => {
+	const web = webEditor('اطبع("أ")\nاطبع("ب")\nاطبع("ج")', [2, 3], [2, 3]);
+	const socket = recordingSockets();
+	try {
+		await runSelectionOf(web.log)();
+	} finally {
+		socket.restore();
+	}
+	const frame = JSON.parse(socket.sockets[0].sent[0] || '{}');
+	assert.equal(frame.code, 'اطبع("ج")', 'من غير تحديد المفروض يتشغّل السطر الحالي بس');
+});
+
+test('سطر فاضي مش بيتشغّل ولا بيفتح اتصال', async () => {
+	const web = webEditor('اطبع("أ")\n   \nاطبع("ج")', [1, 1], [1, 1]);
+	const socket = recordingSockets();
+	try {
+		await runSelectionOf(web.log)();
+	} finally {
+		socket.restore();
+	}
+	assert.equal(socket.sockets.length, 0, 'الإضافة حاولت تشغّل سطر مفيهوش كود');
+	assert.match(web.log.notices.at(-1).message, /حدّد كود/, 'مفيش رسالة توضّح إن السطر مفيهوش كود');
+});
+
+test('على الديسكتوب الكود المحدد بيتكتب في ملف تخزين والمفسّر بيشغّله', async () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const written = [];
+	const { log, api } = activate(
+		{ child_process: fakeChild },
+		(stub) => {
+			stub.workspace.fs.writeFile = async (target, bytes) => {
+				written.push({ path: target.fsPath || target.path, text: new TextDecoder().decode(bytes) });
+			};
+		},
+		{ globalStorageUri: { path: '/storage/alif', fsPath: '/storage/alif' } }
+	);
+	api.env.uiKind = api.UIKind.Desktop;
+	const document = fakeDocument(api, 'اطبع("أ")\nاطبع("ب")', '/ws/برنامج.alif');
+	let saves = 0;
+	document.isDirty = true;
+	document.save = async () => {
+		saves += 1;
+		return true;
+	};
+	api.window.activeTextEditor = {
+		document,
+		selection: new api.Selection(new api.Position(0, 0), new api.Position(0, 5)),
+	};
+	await runSelectionOf(log)();
+	assert.equal(saves, 0, 'تشغيل المحدد حفظ الملف الأصلي من غير داعي');
+	assert.equal(log.terminals.length, 1, 'تشغيل المحدد مفتحش تيرمنال');
+	assert.equal(written.length, 1, 'مفيش ملف مؤقت اتكتب للكود المحدد');
+	assert.match(written[0].path, /alif-selection\.alif$/, 'اسم ملف التشغيل المؤقت غلط');
+	assert.equal(written[0].text, 'اطبع(', 'ملف التشغيل المؤقت مش فيه التحديد بس');
+	const sent = log.terminals[0].sent[0] || '';
+	assert.ok(sent.indexOf(written[0].path) !== -1, 'مسار الملف المؤقت مش في أمر التشغيل');
+});
+
+test('المانيفست بيعلن أمر تشغيل المحدد بمفتاحه', () => {
+	const entry = (contributes.commands || []).find((command) => command.command === 'alif.runSelection');
+	assert.ok(entry, 'أمر تشغيل المحدد مش معلن في المانيفست');
+	assert.match(entry.title, /المحدد/, 'عنوان الأمر مش بيقول إنه بيشغّل المحدد');
+	const key = (contributes.keybindings || []).find((binding) => binding.command === 'alif.runSelection');
+	assert.ok(key, 'أمر تشغيل المحدد مالوش مفتاح');
+	assert.equal(key.key, 'alt+shift+e', 'مفتاح تشغيل المحدد غلط');
+	assert.equal(key.when, 'editorLangId == alif', 'مفتاح تشغيل المحدد لازم يكون لملفات ألف بس');
+});

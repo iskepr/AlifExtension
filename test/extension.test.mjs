@@ -2139,3 +2139,32 @@ test('«لاجل» بتتشخّص بره النصوص والتعليقات وإ�
 		'«لكل» مش متعرّفة كفاتحة بلوك في الطي'
 	);
 });
+
+test('«لكل» موجودة في كل مكان كانت فيه «لاجل»: الإزاحة والقواعد والإكمال', () => {
+	// الإزاحة التلقائية بعد سطر الحلقة
+	const language = JSON.parse(read(contributes.languages[0].configuration.replace('./', '')));
+	const increase = new RegExp(language.indentationRules.increaseIndentPattern);
+	assert.ok(increase.test('لكل ب في مدى(3):'), '«لكل» مش في قاعدة الإزاحة');
+	assert.ok(increase.test('لاجل ب في مدى(3):'), '«لاجل» اتشالت من قاعدة الإزاحة');
+
+	// التلوين في ملف القواعد
+	const grammar = JSON.parse(read(contributes.grammars[0].path));
+	const keywordRule = (grammar.repository ? Object.values(grammar.repository) : [])
+		.concat(grammar.patterns || [])
+		.map((rule) => rule && rule.match)
+		.find((match) => typeof match === 'string' && match.indexOf('لاجل') !== -1);
+	assert.ok(keywordRule, 'مفيش قاعدة كلمات مفتاحية فيها «لاجل»');
+	//  مش بتشتغل مع العربي في JS، فبنتأكد من القايمة نفسها
+	assert.ok(keywordRule.indexOf('لكل') !== -1, '«لكل» مش في تلوين الكلمات المفتاحية');
+	assert.ok(keywordRule.indexOf('لاجل') !== -1, '«لاجل» اتشالت من تلوين الكلمات المفتاحية');
+
+	// الإكمال والشرح
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild });
+	const document = fakeDocument(api, 'س = 5\n', '/ws/لكل.alif');
+	const items = providerOf(log, 'completion').provideCompletionItems(document, new api.Position(1, 0));
+	const item = items.find((entry) => String(entry.label) === 'لكل');
+	assert.ok(item, '«لكل» مش في الإكمال');
+	assert.equal(item.kind, api.CompletionItemKind.Keyword, '«لكل» مش كلمة مفتاحية في الإكمال');
+	assert.ok(item.documentation, '«لكل» من غير شرح');
+});

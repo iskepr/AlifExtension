@@ -1988,6 +1988,14 @@ function registerCodeActionsProvider() {
 								actions.push(action);
 							}
 						}
+						// «لاجل» بقت «لكل»: الإصلاح بيتعرض على الكلمة في الكود بس
+						if (word === 'لاجل') {
+							const fix = new vscode.CodeAction('استبدل «لاجل» بـ«لكل»', vscode.CodeActionKind.QuickFix);
+							fix.edit = new vscode.WorkspaceEdit();
+							fix.edit.replace(document.uri, wordRange, 'لكل');
+							fix.isPreferred = true;
+							actions.push(fix);
+						}
 					}
 					actions.push(...unusedImportActions(document));
 					const organize = organizeImportsAction(document);
@@ -2647,9 +2655,32 @@ function computeDiagnostics(document) {
 	}
 
 	diagnostics.push(...mixedIndentDiagnostics(lines));
+	diagnostics.push(...legacyKeywordDiagnostics(code));
 	diagnostics.push(...unusedImportDiagnostics(text, lines, code));
 	diagnostics.push(...duplicateDefinitionDiagnostics(lines, code));
 	diagnostics.push(...argumentCountDiagnostics(lines, code));
+	return diagnostics;
+}
+
+// «لاجل» بقت «لكل» في اللغة: بنشخّصها في الكود بس، مش جوه نص ولا تعليق
+function legacyKeywordDiagnostics(code) {
+	const diagnostics = [];
+	const legacy = /(^|[\s(])لاجل([\s)]|$)/;
+	for (let i = 0; i < code.length; i++) {
+		const match = legacy.exec(code[i]);
+		if (!match) {
+			continue;
+		}
+		const start = match.index + match[1].length;
+		diagnostics.push(
+			makeDiagnostic(
+				new vscode.Range(i, start, i, start + 'لاجل'.length),
+				'«لاجل» بقت «لكل» في اللغة.',
+				vscode.DiagnosticSeverity.Warning,
+				'legacy-for'
+			)
+		);
+	}
 	return diagnostics;
 }
 

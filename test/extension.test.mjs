@@ -2075,6 +2075,27 @@ test('الإكمال مابيكررش اسم من المكتبة موجود في
 	const items = provider.provideCompletionItems(document, new web.api.Position(1, 0));
 	const labels = items.map((item) => String(item.label));
 	assert.ok(labels.includes('بعيد'), 'فهرس المشروع مش جاهز، فالاختبار مش بيقيس حاجة');
+	// الاسم لازم ييجي من المكتبة مرة واحدة بالظبط: مرة من غير اقتراح، ومرتين لو اتكرر
+	const libraryCopies = labels.filter((label) => label === 'قرب');
+	assert.equal(libraryCopies.length, 1, 'اسم المكتبة ظهر ' + libraryCopies.length + ' مرة بدل مرة واحدة');
 	const repeated = labels.filter((label, index) => labels.indexOf(label) !== index);
 	assert.equal(repeated.length, 0, 'في اقتراح مكرر: ' + repeated.slice(0, 5).join('، '));
+});
+
+test('«لاجل» بتتشخّص بره النصوص والتعليقات وإصلاحها «لكل»', async () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild });
+	const document = fakeDocument(api, 'لاجل ب في مدى(3):\n    اطبع("لاجل")\n# لاجل\n', '/ws/قديم.alif');
+	log.handlers.onDidOpen(document);
+	const sets = log.diagnostics[0].sets;
+	const legacy = sets[sets.length - 1].items.filter((item) => item.code && item.code.value === 'legacy-for');
+	assert.equal(legacy.length, 1, 'عدد تشخيصات «لاجل» غلط: ' + legacy.length);
+	assert.equal(legacy[0].range.start.line, 0, 'التشخيص مش على سطر «لاجل»');
+	assert.equal(legacy[0].range.start.character, 0, 'التشخيص مش على الكلمة نفسها');
+
+	const actions = providerOf(log, 'codeActions');
+	const list = await actions.provideCodeActions(document, new api.Range(0, 1, 0, 1));
+	const fix = list.find((action) => String(action.title).indexOf('لكل') !== -1);
+	assert.ok(fix, 'مفيش إصلاح سريع لـ«لاجل»');
+	assert.ok(fix.edit, 'الإصلاح من غير تعديل');
 });

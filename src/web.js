@@ -583,6 +583,7 @@ function registerWordCompletion() {
 					const item = new vscode.CompletionItem(name, vscode.CompletionItemKind.Function);
 					item.detail = group;
 					ranked.push({ item, score: STDLIB_SCORE + projectUsageOf(name) });
+					seen.add(name);
 				}
 			}
 			for (const [name, entry] of projectIndex.symbols) {
@@ -3000,6 +3001,8 @@ const PLAYGROUND_RETRY_MS = 3000;
 const INPUT_GUARD = 'ادخل';
 
 let playgroundSocket = null;
+// المقبس اللي لسه بيتصل: الإلغاء لازم يقفله هو كمان مش بس يمنع المحاولة الجاية
+let playgroundPending = null;
 // رقم لكل محاولة اتصال: الإيقاف بيزوّده فالمحاولات القديمة بتقف بدل ما تفضل تعيد
 let playgroundConnectId = 0;
 let playgroundBusy = false;
@@ -3043,8 +3046,22 @@ function connectPlayground(output) {
 			tries += 1;
 			let settled = false;
 			const socket = new WebSocket(PLAYGROUND_URL);
+			playgroundPending = socket;
 			socket.onopen = () => {
+				// اتلغى وهو لسه بيتصل: يتقفل بدل ما يفضل مفتوح من غير صاحب
+				if (connectId !== playgroundConnectId) {
+					settled = true;
+					playgroundPending = null;
+					try {
+						socket.close();
+					} catch (error) {
+						// مقفول خلاص
+					}
+					reject(new Error('cancelled'));
+					return;
+				}
 				settled = true;
+				playgroundPending = null;
 				resolve(socket);
 			};
 			const retry = () => {
@@ -3052,6 +3069,7 @@ function connectPlayground(output) {
 					return;
 				}
 				settled = true;
+				playgroundPending = null;
 				try {
 					socket.close();
 				} catch (error) {
@@ -3081,6 +3099,16 @@ function setRunning(running) {
 
 function closePlayground() {
 	playgroundConnectId += 1;
+	// مقبس لسه بيتصل مالوش صاحب بعد الإلغاء، فبيتقفل هنا
+	if (playgroundPending) {
+		const pending = playgroundPending;
+		playgroundPending = null;
+		try {
+			pending.close();
+		} catch (error) {
+			// مقفول خلاص
+		}
+	}
 	if (playgroundSocket) {
 		const socket = playgroundSocket;
 		playgroundSocket = null;
@@ -3214,6 +3242,10 @@ async function runInBrowser(editor) {
 			playgroundSocket = await connectPlayground(output);
 		}
 	} catch (error) {
+		// اتصال جيل قديم اتلغى: ما نلمسش التشغيل الجديد ولا نطلع رسالة فشل
+		if (generation !== runGeneration) {
+			return;
+		}
 		if (String((error && error.message) || error).indexOf('WebSocket') !== -1) {
 			finishRun(output, 'البيئة دي ما فيهاش WebSocket، فالتشغيل عبر السيرفر مش متاح فيها. شغّل المفسّر المحلي.');
 			return;

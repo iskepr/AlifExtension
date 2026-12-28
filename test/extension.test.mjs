@@ -2005,3 +2005,76 @@ test('تسلسل النداء: مين بينادي الدالة ومين بتن�
 	const outgoing = await provider.provideCallHierarchyOutgoingCalls(main[0]);
 	assert.deepEqual(outgoing.map((call) => call.item.name), ['مساعدة'], 'اللي الدالة بتناديه غلط');
 });
+
+test('الإلغاء بيقفل المقبس اللي لسه بيتصل، والتشغيل الجديد بيكمل', async () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const web = activate({ child_process: fakeChild }, (webApi) => {
+		webApi.env.uiKind = webApi.UIKind.Web;
+	});
+	web.api.window.activeTextEditor = {
+		document: fakeDocument(web.api, 'اطبع("أ")', '/ws/إلغاء.alif'),
+	};
+	const sockets = [];
+	class PendingSocket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			sockets.push(this);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+		open() {
+			this.readyState = 1;
+			if (this.onopen) {
+				this.onopen();
+			}
+		}
+	}
+	const command = (id) => web.log.commands.find((entry) => entry.id === id).callback;
+	const realSocket = globalThis.WebSocket;
+	globalThis.WebSocket = PendingSocket;
+	try {
+		const first = command('alif.runCode')();
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		assert.equal(sockets.length, 1, 'مفيش محاولة اتصال اتعملت');
+		command('alif.stopRun')();
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		assert.equal(sockets[0].readyState, 3, 'المقبس اللي كان بيتصل فضل مفتوح بعد الإلغاء');
+		// حتى لو فتح بعد الإلغاء، مايتحوّلش لمقبس التشغيل ومايتبعتش عليه حاجة
+		sockets[0].open();
+		await first;
+		assert.equal(sockets[0].sent.length, 0, 'برنامج اتبعت على مقبس اتلغى');
+		// تشغيل جديد بعد الإلغاء لازم يشتغل ويكمل من غير ما يتقفل
+		const second = command('alif.runCode')();
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		const live = sockets[sockets.length - 1];
+		assert.notEqual(live, sockets[0], 'التشغيل الجديد استخدم نفس المقبس الملغي');
+		live.open();
+		await second;
+		assert.equal(live.sent.length, 1, 'التشغيل الجديد ماوصلش للسيرفر');
+	} finally {
+		globalThis.WebSocket = realSocket;
+	}
+});
+
+test('الإكمال مابيكررش اسم من المكتبة موجود في المشروع', async () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const web = activate({ child_process: fakeChild }, (webApi) => {
+		fakeWorkspace(webApi, { '/ws/مكتبة.alif': 'قرب = 1\nبعيد = 2\n' });
+	});
+	// «قرب» مش مكتوب في الملف، فهو جاي من المكتبة ومن فهرس المشروع مع بعض
+	const document = fakeDocument(web.api, 'س = 5\nاطبع(س)\n', '/ws/الاستخدام.alif');
+	const provider = providerOf(web.log, 'completion');
+	// أول نداء بيبدأ الفهرسة في الخلفية، فبنستنى دورة وبعدها بنقيس
+	provider.provideCompletionItems(document, new web.api.Position(1, 0));
+	await new Promise((resolve) => setTimeout(resolve, 60));
+	const items = provider.provideCompletionItems(document, new web.api.Position(1, 0));
+	const labels = items.map((item) => String(item.label));
+	assert.ok(labels.includes('بعيد'), 'فهرس المشروع مش جاهز، فالاختبار مش بيقيس حاجة');
+	const repeated = labels.filter((label, index) => labels.indexOf(label) !== index);
+	assert.equal(repeated.length, 0, 'في اقتراح مكرر: ' + repeated.slice(0, 5).join('، '));
+});

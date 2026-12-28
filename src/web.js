@@ -1684,7 +1684,7 @@ function foldingRangesOf(document) {
 	const lines = document.getText().split(/\r?\n/);
 	const ranges = [];
 	const commentKind = vscode.FoldingRangeKind && vscode.FoldingRangeKind.Comment;
-	const opener = /^(دالة|صنف|اذا|بينما|لاجل|حاول|خلل)[\s(]/;
+	const opener = /^(دالة|صنف|اذا|بينما|لاجل|لكل|حاول|خلل)[\s(]/;
 	for (let i = 0; i < lines.length; i++) {
 		const trimmed = leadingTrim(lines[i]);
 		if (!trimmed) {
@@ -2420,7 +2420,7 @@ function registerReferenceProvider() {
 
 // ---------- التشخيصات ----------
 
-const BLOCK_OPENERS = ['دالة', 'اذا', 'اواذا', 'والا', 'بينما', 'لاجل', 'صنف', 'حاول', 'خلل'];
+const BLOCK_OPENERS = ['دالة', 'اذا', 'اواذا', 'والا', 'بينما', 'لاجل', 'لكل', 'صنف', 'حاول', 'خلل'];
 const DEDENT_KEYWORDS = ['والا', 'اواذا', 'خلل', 'نهاية'];
 
 function startsWithKeyword(line, keywords) {
@@ -2665,21 +2665,26 @@ function computeDiagnostics(document) {
 // «لاجل» بقت «لكل» في اللغة: بنشخّصها في الكود بس، مش جوه نص ولا تعليق
 function legacyKeywordDiagnostics(code) {
 	const diagnostics = [];
-	const legacy = /(^|[\s(])لاجل([\s)]|$)/;
+	const legacy = /لاجل/g;
+	const isWordChar = (ch) => !!ch && /[\u0600-\u06FFa-zA-Z0-9_]/.test(ch);
 	for (let i = 0; i < code.length; i++) {
-		const match = legacy.exec(code[i]);
-		if (!match) {
-			continue;
+		legacy.lastIndex = 0;
+		let match;
+		// كل تكرار في السطر، وحدود الكلمة أي حاجة مش حرف ولا رقم ولا شرطة سفلية
+		while ((match = legacy.exec(code[i])) !== null) {
+			const start = match.index;
+			if (isWordChar(code[i][start - 1]) || isWordChar(code[i][start + 'لاجل'.length])) {
+				continue;
+			}
+			diagnostics.push(
+				makeDiagnostic(
+					new vscode.Range(i, start, i, start + 'لاجل'.length),
+					'«لاجل» بقت «لكل» في اللغة.',
+					vscode.DiagnosticSeverity.Warning,
+					'legacy-for'
+				)
+			);
 		}
-		const start = match.index + match[1].length;
-		diagnostics.push(
-			makeDiagnostic(
-				new vscode.Range(i, start, i, start + 'لاجل'.length),
-				'«لاجل» بقت «لكل» في اللغة.',
-				vscode.DiagnosticSeverity.Warning,
-				'legacy-for'
-			)
-		);
 	}
 	return diagnostics;
 }

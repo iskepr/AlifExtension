@@ -2085,17 +2085,57 @@ test('الإكمال مابيكررش اسم من المكتبة موجود في
 test('«لاجل» بتتشخّص بره النصوص والتعليقات وإصلاحها «لكل»', async () => {
 	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
 	const { log, api } = activate({ child_process: fakeChild });
-	const document = fakeDocument(api, 'لاجل ب في مدى(3):\n    اطبع("لاجل")\n# لاجل\n', '/ws/قديم.alif');
+	const text = [
+		'لاجل ب في مدى(3):',
+		'    اطبع("لاجل")',
+		'# لاجل',
+		'لاجل ب في مدى(2): لاجل ج في مدى(2):',
+		'اطبع(س)، لاجل(س)',
+	].join('\n');
+	const document = fakeDocument(api, text, '/ws/قديم.alif');
 	log.handlers.onDidOpen(document);
 	const sets = log.diagnostics[0].sets;
 	const legacy = sets[sets.length - 1].items.filter((item) => item.code && item.code.value === 'legacy-for');
-	assert.equal(legacy.length, 1, 'عدد تشخيصات «لاجل» غلط: ' + legacy.length);
-	assert.equal(legacy[0].range.start.line, 0, 'التشخيص مش على سطر «لاجل»');
-	assert.equal(legacy[0].range.start.character, 0, 'التشخيص مش على الكلمة نفسها');
+	const lines = legacy.map((item) => item.range.start.line).sort((a, b) => a - b);
+	// سطر الكود الأول، والتكرار التاني في نفس السطر، واللي جنبه علامة ترقيم — والنص والتعليق لأ
+	assert.deepEqual(lines, [0, 3, 3, 4], 'أسطر تشخيص «لاجل» غلط: ' + JSON.stringify(lines));
+	const first = legacy.find((item) => item.range.start.line === 0);
+	assert.equal(first.range.start.character, 0, 'بداية التشخيص مش على الكلمة');
+	assert.equal(first.range.end.character, 4, 'نهاية التشخيص مش على آخر حرف في الكلمة');
+	const doubled = legacy.filter((item) => item.range.start.line === 3).map((item) => item.range.start.character).sort((a, b) => a - b);
+	const line3 = text.split('\n')[3];
+	assert.deepEqual(
+		doubled,
+		[line3.indexOf('لاجل'), line3.indexOf('لاجل', line3.indexOf('لاجل') + 1)],
+		'التكرار التاني في نفس السطر مش متشخّص'
+	);
+	const punctuated = legacy.find((item) => item.range.start.line === 4);
+	const line4 = text.split('\n')[4];
+	assert.equal(punctuated.range.start.character, line4.indexOf('لاجل'), 'تشخيص الكلمة اللي جنبها ترقيم غلط');
 
+	// الإصلاح السريع: نفس النص ونفس المدى بالظبط
 	const actions = providerOf(log, 'codeActions');
 	const list = await actions.provideCodeActions(document, new api.Range(0, 1, 0, 1));
 	const fix = list.find((action) => String(action.title).indexOf('لكل') !== -1);
 	assert.ok(fix, 'مفيش إصلاح سريع لـ«لاجل»');
-	assert.ok(fix.edit, 'الإصلاح من غير تعديل');
+	assert.equal(fix.edit.edits.length, 1, 'الإصلاح فيه أكتر من تعديل');
+	assert.equal(fix.edit.edits[0].newText, 'لكل', 'نص الاستبدال غلط');
+	assert.equal(fix.edit.edits[0].range.start.line, 0, 'بداية مدى الإصلاح غلط');
+	assert.equal(fix.edit.edits[0].range.start.character, 0, 'بداية مدى الإصلاح غلط');
+	assert.equal(fix.edit.edits[0].range.end.character, 4, 'نهاية مدى الإصلاح غلط');
+
+	// «لكل» نفسها لازم تبقى فاتحة بلوك: التزحزح والطي بيعتمدوا عليها
+	const unindented = fakeDocument(api, 'لكل ب في مدى(3):\nاطبع(ب)\n', '/ws/لكل.alif');
+	log.handlers.onDidOpen(unindented);
+	const foldedSets = log.diagnostics[0].sets;
+	const indent = foldedSets[foldedSets.length - 1].items.filter(
+		(item) => item.code && item.code.value === 'block-indent'
+	);
+	assert.equal(indent.length, 1, '«لكل» مش متعرّفة كفاتحة بلوك في التشخيص');
+	const folded = fakeDocument(api, 'لكل ب في مدى(3):\n    اطبع(ب)\n', '/ws/لكل2.alif');
+	const folding = providerOf(log, 'foldingRange').provideFoldingRanges(folded);
+	assert.ok(
+		folding.some((range) => range.start === 0 && range.end >= 1),
+		'«لكل» مش متعرّفة كفاتحة بلوك في الطي'
+	);
 });

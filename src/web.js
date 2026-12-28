@@ -49,6 +49,7 @@ const DOCS = {
 		"أداة تُستخدم بعد 'اذا' لإضافة شرط جديد يُنفذ في حال لم يتحقق الشرط الأول.\n\nمثال:\n\nاذا س < ص\n\n    اطبع('س أصغر من ص')\n\nاواذا س = ص\n\n    اطبع('س تساوي ص')",
 	والا: "أداة تُستخدم مع 'اذا' و 'اواذا' لتنفيذ شفرة معين في حال لم تتحقق أي من الشروط السابقة.\n\nمثال:\n\nاذا س < ص\n\n    اطبع('س أصغر من ص')\n\nوالا\n\n    اطبع('س أكبر من أو يساوي ص')",
 	لاجل: "حلقة تكرارية تُستخدم لتنفيذ الشفرة عدة مرات بناءً على نطاق محدد.\n\nمثال:\n\nلاجل ب في مدى(10)\n\n    اطبع(ب)\n\nتتكرر الحلقة من 0 إلى 9 يعني 10 مرات، وتطبع قيمة ب في كل تكرار.",
+	لكل: "حلقة تكرارية تُنفذ الشفرة عدة مرات بناءً على نطاق محدد، وهي الكلمة الحالية بدلًا من 'لاجل'.\n\nمثال:\n\nلكل ب في مدى(10)\n\n    اطبع(ب)",
 	ارجع: "دالة تُستخدم داخل الدوال لإرجاع قيمة معينة عند استدعاء الدالة.",
 	استمر:
 		"تُستخدم داخل الحلقات لتخطي التكرار الحالي والانتقال إلى التكرار التالي.\n\nمثال:\n\nاذا س == 4\n\n    س += 3\n\n    استمر",
@@ -439,6 +440,28 @@ const PROJECT_SCORE = 200;
 // سقف مساهمة عدد الاستخدامات، عشان اسم مستخدم 500 مرة ما يغلبش الأقرب نطاقًا
 const USAGE_CAP = 90;
 
+// أسماء المكتبة القياسية والنواة من مستودع اللغة (library/*.aliflib و Objects/clinic/*.cpp.h)
+const STDLIB_NAMES = {
+	stdlib: [
+	'تسوية_الترميز', 'دالة_البحث', 'عزل', 'طول_انتقائي', 'اوجد_انتقائي', 'حقن_غير_مرتب', 'ت_',
+	'ولد_عدد_صحيح_عام', 'تكيف', 'ولد_اعداد', 'ترميز_مرمز_سقيم', 'الترميز', 'مرمز_تزايدي',
+	'فاك_ترميز_تزايدي', 'تدفق_الكتابة', 'تدفق_القراءة', 'اجلب_مدخل_السجل', 'عشوائية',
+	'معلومات_برمجية_الترميز'
+	],
+	core: [
+	'__استورد__', 'اجمع', 'احذف_صفة', 'ادخل', 'اسماء_عامة', 'اسماء_محلية', 'اضف_صفة',
+	'تحقق_الكل', 'تحقق_اي', 'ترجم', 'ثماني', 'ثنائي', 'حرف', 'رمز', 'ست_عشري', 'قرب', 'نفذ',
+	'هل_نوع', 'يملك_صفة', 'اضف', 'اطل', 'استبدل', 'احضر', 'اسحب', 'عناصر', 'قيم', 'مفاتيح',
+	'__تنسيق__', '__قرب__', 'اجلب_كائن_مصرف', 'انشئ_حيوي', 'انشئ_ضمني', 'اوجد_مصرف',
+	'لاحقات_الامتداد', 'نفذ_حيوي', 'نفذ_ضمني', 'هل_ضمني', 'هل_مصرف', 'ادرج', 'امسح', 'رتب',
+	'طول_الثنائي', 'المضروب', 'حد_ادنى', 'حد_اعلى', 'درجة', 'راديان', 'قم_اصغر', 'قم_اكبر',
+	'مسافة', 'اخرج', 'خطاف_الخلل', '__اجلب_وسيطات_جديدة__', '__subclasses__', 'ازل_سابقة',
+	'ازل_لاحقة', 'افصل', 'افصل_ع', 'اقسم', 'اقسم_ع', 'اوجد', 'جرد', 'جرد_يسار', 'جرد_يمين',
+	'حرف_صغير', 'كم', 'هل_ترميز_بدائي', 'هل_حرف_عدد', 'يبدا_ب', 'ينتهي_ب'
+	],
+};
+const STDLIB_SCORE = 600;
+
 // أول سطر من شرح الكلمة، للعمود اللي جنب الاقتراح
 function keywordSummary(keyword) {
 	const doc = DOCS[keyword] || '';
@@ -552,6 +575,18 @@ function registerWordCompletion() {
 			}
 			// أسماء الدوال والأصناف من كل ملفات المشروع، من الفهرس المقلوب
 			const seen = new Set(words);
+			// المكتبة القياسية والنواة: كل اسم بيبان بمصدره، ومن غير تكرار لاسم في الملف
+			for (const group of Object.keys(STDLIB_NAMES)) {
+				for (const name of STDLIB_NAMES[group]) {
+					if (seen.has(name) || Object.prototype.hasOwnProperty.call(DOCS, name)) {
+						continue;
+					}
+					const item = new vscode.CompletionItem(name, vscode.CompletionItemKind.Function);
+					item.detail = group;
+					ranked.push({ item, score: STDLIB_SCORE + projectUsageOf(name) });
+					seen.add(name);
+				}
+			}
 			for (const [name, entry] of projectIndex.symbols) {
 				if (!entry.definitions.length || seen.has(name)) {
 					continue;
@@ -1650,7 +1685,7 @@ function foldingRangesOf(document) {
 	const lines = document.getText().split(/\r?\n/);
 	const ranges = [];
 	const commentKind = vscode.FoldingRangeKind && vscode.FoldingRangeKind.Comment;
-	const opener = /^(دالة|صنف|اذا|بينما|لاجل|حاول|خلل)[\s(]/;
+	const opener = /^(دالة|صنف|اذا|بينما|لاجل|لكل|حاول|خلل)[\s(]/;
 	for (let i = 0; i < lines.length; i++) {
 		const trimmed = leadingTrim(lines[i]);
 		if (!trimmed) {
@@ -1953,6 +1988,14 @@ function registerCodeActionsProvider() {
 							if (action) {
 								actions.push(action);
 							}
+						}
+						// «لاجل» بقت «لكل»: الإصلاح بيتعرض على الكلمة في الكود بس
+						if (word === 'لاجل') {
+							const fix = new vscode.CodeAction('استبدل «لاجل» بـ«لكل»', vscode.CodeActionKind.QuickFix);
+							fix.edit = new vscode.WorkspaceEdit();
+							fix.edit.replace(document.uri, wordRange, 'لكل');
+							fix.isPreferred = true;
+							actions.push(fix);
 						}
 					}
 					actions.push(...unusedImportActions(document));
@@ -2378,7 +2421,7 @@ function registerReferenceProvider() {
 
 // ---------- التشخيصات ----------
 
-const BLOCK_OPENERS = ['دالة', 'اذا', 'اواذا', 'والا', 'بينما', 'لاجل', 'صنف', 'حاول', 'خلل'];
+const BLOCK_OPENERS = ['دالة', 'اذا', 'اواذا', 'والا', 'بينما', 'لاجل', 'لكل', 'صنف', 'حاول', 'خلل'];
 const DEDENT_KEYWORDS = ['والا', 'اواذا', 'خلل', 'نهاية'];
 
 function startsWithKeyword(line, keywords) {
@@ -2613,9 +2656,37 @@ function computeDiagnostics(document) {
 	}
 
 	diagnostics.push(...mixedIndentDiagnostics(lines));
+	diagnostics.push(...legacyKeywordDiagnostics(code));
 	diagnostics.push(...unusedImportDiagnostics(text, lines, code));
 	diagnostics.push(...duplicateDefinitionDiagnostics(lines, code));
 	diagnostics.push(...argumentCountDiagnostics(lines, code));
+	return diagnostics;
+}
+
+// «لاجل» بقت «لكل» في اللغة: بنشخّصها في الكود بس، مش جوه نص ولا تعليق
+function legacyKeywordDiagnostics(code) {
+	const diagnostics = [];
+	const legacy = /لاجل/g;
+	const isWordChar = (ch) => !!ch && /[\u0600-\u06FFa-zA-Z0-9_]/.test(ch);
+	for (let i = 0; i < code.length; i++) {
+		legacy.lastIndex = 0;
+		let match;
+		// كل تكرار في السطر، وحدود الكلمة أي حاجة مش حرف ولا رقم ولا شرطة سفلية
+		while ((match = legacy.exec(code[i])) !== null) {
+			const start = match.index;
+			if (isWordChar(code[i][start - 1]) || isWordChar(code[i][start + 'لاجل'.length])) {
+				continue;
+			}
+			diagnostics.push(
+				makeDiagnostic(
+					new vscode.Range(i, start, i, start + 'لاجل'.length),
+					'«لاجل» بقت «لكل» في اللغة.',
+					vscode.DiagnosticSeverity.Warning,
+					'legacy-for'
+				)
+			);
+		}
+	}
 	return diagnostics;
 }
 
@@ -2967,6 +3038,10 @@ const PLAYGROUND_RETRY_MS = 3000;
 const INPUT_GUARD = 'ادخل';
 
 let playgroundSocket = null;
+// المقبس اللي لسه بيتصل: الإلغاء لازم يقفله هو كمان مش بس يمنع المحاولة الجاية
+let playgroundPending = null;
+// رقم لكل محاولة اتصال: الإيقاف بيزوّده فالمحاولات القديمة بتقف بدل ما تفضل تعيد
+let playgroundConnectId = 0;
 let playgroundBusy = false;
 let playgroundRuns = 0;
 let runGeneration = 0;
@@ -2999,12 +3074,31 @@ function connectPlayground(output) {
 	}
 	return new Promise((resolve, reject) => {
 		let tries = 0;
+		const connectId = ++playgroundConnectId;
 		const attempt = () => {
+			if (connectId !== playgroundConnectId) {
+				reject(new Error('cancelled'));
+				return;
+			}
 			tries += 1;
 			let settled = false;
 			const socket = new WebSocket(PLAYGROUND_URL);
+			playgroundPending = socket;
 			socket.onopen = () => {
+				// اتلغى وهو لسه بيتصل: يتقفل بدل ما يفضل مفتوح من غير صاحب
+				if (connectId !== playgroundConnectId) {
+					settled = true;
+					playgroundPending = null;
+					try {
+						socket.close();
+					} catch (error) {
+						// مقفول خلاص
+					}
+					reject(new Error('cancelled'));
+					return;
+				}
 				settled = true;
+				playgroundPending = null;
 				resolve(socket);
 			};
 			const retry = () => {
@@ -3012,10 +3106,15 @@ function connectPlayground(output) {
 					return;
 				}
 				settled = true;
+				playgroundPending = null;
 				try {
 					socket.close();
 				} catch (error) {
 					// المقبس اللي فشل أصلاً مقفول
+				}
+				if (connectId !== playgroundConnectId) {
+					reject(new Error('cancelled'));
+					return;
 				}
 				if (tries >= PLAYGROUND_TRIES) {
 					reject(new Error('connect'));
@@ -3036,6 +3135,17 @@ function setRunning(running) {
 }
 
 function closePlayground() {
+	playgroundConnectId += 1;
+	// مقبس لسه بيتصل مالوش صاحب بعد الإلغاء، فبيتقفل هنا
+	if (playgroundPending) {
+		const pending = playgroundPending;
+		playgroundPending = null;
+		try {
+			pending.close();
+		} catch (error) {
+			// مقفول خلاص
+		}
+	}
 	if (playgroundSocket) {
 		const socket = playgroundSocket;
 		playgroundSocket = null;
@@ -3169,6 +3279,10 @@ async function runInBrowser(editor) {
 			playgroundSocket = await connectPlayground(output);
 		}
 	} catch (error) {
+		// اتصال جيل قديم اتلغى: ما نلمسش التشغيل الجديد ولا نطلع رسالة فشل
+		if (generation !== runGeneration) {
+			return;
+		}
 		if (String((error && error.message) || error).indexOf('WebSocket') !== -1) {
 			finishRun(output, 'البيئة دي ما فيهاش WebSocket، فالتشغيل عبر السيرفر مش متاح فيها. شغّل المفسّر المحلي.');
 			return;

@@ -2005,3 +2005,166 @@ test('تسلسل النداء: مين بينادي الدالة ومين بتن�
 	const outgoing = await provider.provideCallHierarchyOutgoingCalls(main[0]);
 	assert.deepEqual(outgoing.map((call) => call.item.name), ['مساعدة'], 'اللي الدالة بتناديه غلط');
 });
+
+test('الإلغاء بيقفل المقبس اللي لسه بيتصل، والتشغيل الجديد بيكمل', async () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const web = activate({ child_process: fakeChild }, (webApi) => {
+		webApi.env.uiKind = webApi.UIKind.Web;
+	});
+	web.api.window.activeTextEditor = {
+		document: fakeDocument(web.api, 'اطبع("أ")', '/ws/إلغاء.alif'),
+	};
+	const sockets = [];
+	class PendingSocket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			sockets.push(this);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+		open() {
+			this.readyState = 1;
+			if (this.onopen) {
+				this.onopen();
+			}
+		}
+	}
+	const command = (id) => web.log.commands.find((entry) => entry.id === id).callback;
+	const realSocket = globalThis.WebSocket;
+	globalThis.WebSocket = PendingSocket;
+	try {
+		const first = command('alif.runCode')();
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		assert.equal(sockets.length, 1, 'مفيش محاولة اتصال اتعملت');
+		command('alif.stopRun')();
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		assert.equal(sockets[0].readyState, 3, 'المقبس اللي كان بيتصل فضل مفتوح بعد الإلغاء');
+		// حتى لو فتح بعد الإلغاء، مايتحوّلش لمقبس التشغيل ومايتبعتش عليه حاجة
+		sockets[0].open();
+		await first;
+		assert.equal(sockets[0].sent.length, 0, 'برنامج اتبعت على مقبس اتلغى');
+		// تشغيل جديد بعد الإلغاء لازم يشتغل ويكمل من غير ما يتقفل
+		const second = command('alif.runCode')();
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		const live = sockets[sockets.length - 1];
+		assert.notEqual(live, sockets[0], 'التشغيل الجديد استخدم نفس المقبس الملغي');
+		live.open();
+		await second;
+		assert.equal(live.sent.length, 1, 'التشغيل الجديد ماوصلش للسيرفر');
+	} finally {
+		globalThis.WebSocket = realSocket;
+	}
+});
+
+test('الإكمال مابيكررش اسم من المكتبة موجود في المشروع', async () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const web = activate({ child_process: fakeChild }, (webApi) => {
+		fakeWorkspace(webApi, { '/ws/مكتبة.alif': 'قرب = 1\nبعيد = 2\n' });
+	});
+	// «قرب» مش مكتوب في الملف، فهو جاي من المكتبة ومن فهرس المشروع مع بعض
+	const document = fakeDocument(web.api, 'س = 5\nاطبع(س)\n', '/ws/الاستخدام.alif');
+	const provider = providerOf(web.log, 'completion');
+	// أول نداء بيبدأ الفهرسة في الخلفية، فبنستنى دورة وبعدها بنقيس
+	provider.provideCompletionItems(document, new web.api.Position(1, 0));
+	await new Promise((resolve) => setTimeout(resolve, 60));
+	const items = provider.provideCompletionItems(document, new web.api.Position(1, 0));
+	const labels = items.map((item) => String(item.label));
+	assert.ok(labels.includes('بعيد'), 'فهرس المشروع مش جاهز، فالاختبار مش بيقيس حاجة');
+	// الاسم لازم ييجي من المكتبة مرة واحدة بالظبط: مرة من غير اقتراح، ومرتين لو اتكرر
+	const libraryCopies = labels.filter((label) => label === 'قرب');
+	assert.equal(libraryCopies.length, 1, 'اسم المكتبة ظهر ' + libraryCopies.length + ' مرة بدل مرة واحدة');
+	const repeated = labels.filter((label, index) => labels.indexOf(label) !== index);
+	assert.equal(repeated.length, 0, 'في اقتراح مكرر: ' + repeated.slice(0, 5).join('، '));
+});
+
+test('«لاجل» بتتشخّص بره النصوص والتعليقات وإصلاحها «لكل»', async () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild });
+	const text = [
+		'لاجل ب في مدى(3):',
+		'    اطبع("لاجل")',
+		'# لاجل',
+		'لاجل ب في مدى(2): لاجل ج في مدى(2):',
+		'اطبع(س)، لاجل(س)',
+	].join('\n');
+	const document = fakeDocument(api, text, '/ws/قديم.alif');
+	log.handlers.onDidOpen(document);
+	const sets = log.diagnostics[0].sets;
+	const legacy = sets[sets.length - 1].items.filter((item) => item.code && item.code.value === 'legacy-for');
+	const lines = legacy.map((item) => item.range.start.line).sort((a, b) => a - b);
+	// سطر الكود الأول، والتكرار التاني في نفس السطر، واللي جنبه علامة ترقيم — والنص والتعليق لأ
+	assert.deepEqual(lines, [0, 3, 3, 4], 'أسطر تشخيص «لاجل» غلط: ' + JSON.stringify(lines));
+	const first = legacy.find((item) => item.range.start.line === 0);
+	assert.equal(first.range.start.character, 0, 'بداية التشخيص مش على الكلمة');
+	assert.equal(first.range.end.character, 4, 'نهاية التشخيص مش على آخر حرف في الكلمة');
+	const doubled = legacy.filter((item) => item.range.start.line === 3).map((item) => item.range.start.character).sort((a, b) => a - b);
+	const line3 = text.split('\n')[3];
+	assert.deepEqual(
+		doubled,
+		[line3.indexOf('لاجل'), line3.indexOf('لاجل', line3.indexOf('لاجل') + 1)],
+		'التكرار التاني في نفس السطر مش متشخّص'
+	);
+	const punctuated = legacy.find((item) => item.range.start.line === 4);
+	const line4 = text.split('\n')[4];
+	assert.equal(punctuated.range.start.character, line4.indexOf('لاجل'), 'تشخيص الكلمة اللي جنبها ترقيم غلط');
+
+	// الإصلاح السريع: نفس النص ونفس المدى بالظبط
+	const actions = providerOf(log, 'codeActions');
+	const list = await actions.provideCodeActions(document, new api.Range(0, 1, 0, 1));
+	const fix = list.find((action) => String(action.title).indexOf('لكل') !== -1);
+	assert.ok(fix, 'مفيش إصلاح سريع لـ«لاجل»');
+	assert.equal(fix.edit.edits.length, 1, 'الإصلاح فيه أكتر من تعديل');
+	assert.equal(fix.edit.edits[0].newText, 'لكل', 'نص الاستبدال غلط');
+	assert.equal(fix.edit.edits[0].range.start.line, 0, 'بداية مدى الإصلاح غلط');
+	assert.equal(fix.edit.edits[0].range.start.character, 0, 'بداية مدى الإصلاح غلط');
+	assert.equal(fix.edit.edits[0].range.end.character, 4, 'نهاية مدى الإصلاح غلط');
+
+	// «لكل» نفسها لازم تبقى فاتحة بلوك: التزحزح والطي بيعتمدوا عليها
+	const unindented = fakeDocument(api, 'لكل ب في مدى(3):\nاطبع(ب)\n', '/ws/لكل.alif');
+	log.handlers.onDidOpen(unindented);
+	const foldedSets = log.diagnostics[0].sets;
+	const indent = foldedSets[foldedSets.length - 1].items.filter(
+		(item) => item.code && item.code.value === 'block-indent'
+	);
+	assert.equal(indent.length, 1, '«لكل» مش متعرّفة كفاتحة بلوك في التشخيص');
+	const folded = fakeDocument(api, 'لكل ب في مدى(3):\n    اطبع(ب)\n', '/ws/لكل2.alif');
+	const folding = providerOf(log, 'foldingRange').provideFoldingRanges(folded);
+	assert.ok(
+		folding.some((range) => range.start === 0 && range.end >= 1),
+		'«لكل» مش متعرّفة كفاتحة بلوك في الطي'
+	);
+});
+
+test('«لكل» موجودة في كل مكان كانت فيه «لاجل»: الإزاحة والقواعد والإكمال', () => {
+	// الإزاحة التلقائية بعد سطر الحلقة
+	const language = JSON.parse(read(contributes.languages[0].configuration.replace('./', '')));
+	const increase = new RegExp(language.indentationRules.increaseIndentPattern);
+	assert.ok(increase.test('لكل ب في مدى(3):'), '«لكل» مش في قاعدة الإزاحة');
+	assert.ok(increase.test('لاجل ب في مدى(3):'), '«لاجل» اتشالت من قاعدة الإزاحة');
+
+	// التلوين في ملف القواعد
+	const grammar = JSON.parse(read(contributes.grammars[0].path));
+	const keywordRule = (grammar.repository ? Object.values(grammar.repository) : [])
+		.concat(grammar.patterns || [])
+		.map((rule) => rule && rule.match)
+		.find((match) => typeof match === 'string' && match.indexOf('لاجل') !== -1);
+	assert.ok(keywordRule, 'مفيش قاعدة كلمات مفتاحية فيها «لاجل»');
+	// \b مش بتشتغل مع العربي في JS، فبنقارن على النص كامل بدل حدود الكلمات
+	assert.ok(keywordRule.indexOf('لكل') !== -1, '«لكل» مش في تلوين الكلمات المفتاحية');
+	assert.ok(keywordRule.indexOf('لاجل') !== -1, '«لاجل» اتشالت من تلوين الكلمات المفتاحية');
+
+	// الإكمال والشرح
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild });
+	const document = fakeDocument(api, 'س = 5\n', '/ws/لكل.alif');
+	const items = providerOf(log, 'completion').provideCompletionItems(document, new api.Position(1, 0));
+	const item = items.find((entry) => String(entry.label) === 'لكل');
+	assert.ok(item, '«لكل» مش في الإكمال');
+	assert.equal(item.kind, api.CompletionItemKind.Keyword, '«لكل» مش كلمة مفتاحية في الإكمال');
+	assert.ok(item.documentation, '«لكل» من غير شرح');
+});

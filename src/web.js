@@ -2535,7 +2535,7 @@ function unusedImportDiagnostics(text, lines, code) {
 	}
 	const diagnostics = [];
 	for (const [name, entry] of localOf) {
-		if (used.has(name)) {
+		if (used.has(name) || name === '*') {
 			continue;
 		}
 		const line = entry.at.line;
@@ -2548,23 +2548,48 @@ function unusedImportDiagnostics(text, lines, code) {
 function duplicateDefinitionDiagnostics(lines, code) {
 	const diagnostics = [];
 	const seen = new Map();
+	// الصنف نطاق مستقل: دالة بنفس الاسم في صنفين مش تكرار
+	const classes = [];
 	for (let i = 0; i < code.length; i++) {
+		if (!lines[i].trim()) {
+			continue;
+		}
+		const indent = indentOf(lines[i]);
+		while (classes.length && indent <= classes[classes.length - 1].indent) {
+			classes.pop();
+		}
 		const match = /^(?:دالة|صنف)\s+([\u0600-\u06FFa-zA-Z0-9_]+)/.exec(leadingTrim(code[i]));
 		if (!match) {
 			continue;
 		}
-		const key = `${indentOf(lines[i])}:${match[1]}`;
+		if (leadingTrim(code[i]).slice(0, 4) === 'صنف ') {
+			classes.push({ indent: indent, name: match[1] });
+		}
+		// النطاق بيتحدد بالبلوك اللي جواه: نفس الاسم في فرعين مختلفين مش تكرار
+		let owner = classes.length ? classes[classes.length - 1].name + '/' : '';
+		for (let back = i - 1; back >= 0; back--) {
+			if (lines[back].trim() && indentOf(lines[back]) < indent) {
+				owner += back + ':';
+				break;
+			}
+		}
+		const key = `${owner}${indent}:${match[1]}`;
+		const signature = leadingTrim(code[i]).slice(match[1].length).trim();
 		const first = seen.get(key);
 		if (first === undefined) {
-			seen.set(key, i);
+			seen.set(key, { line: i, signature: signature, kind: match[0].slice(0, 4) });
 			continue;
 		}
-		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${match[1]}" سبق تعريفه في النطاق نفسه (السطر ${first + 1})`, 'duplicate-definition'));
+		// إعادة الربط مسموحة في ألف: بنبلّغ بس عن دالتين بنفس الاسم ونفس المعاملات في نفس البلوك
+		if (first.kind !== 'دالة' || match[0].slice(0, 4) !== 'دالة' || first.signature !== signature) {
+			continue;
+		}
+		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${match[1]}" سبق تعريفه في النطاق نفسه (السطر ${first.line + 1})`, 'duplicate-definition'));
 	}
 	return diagnostics;
 }
 
-// نداء بعدد معاملات بره المدى اللي التعريف بيسمح بيه (المعامل اللي له قيمة افتراضية اختياري)
+// نداء بعدد معاملات بره المدى اللي التعريف بيسمح بيه، مع كل تعريفات الاسم مش الأول بس
 function argumentCountDiagnostics(lines, code) {
 	const functions = new Map();
 	for (let i = 0; i < code.length; i++) {
@@ -2578,8 +2603,11 @@ function argumentCountDiagnostics(lines, code) {
 			continue;
 		}
 		const params = splitParameters(inside);
-		const optional = params.filter((param) => param.includes('=')).length;
-		functions.set(match[1], { min: params.length - optional, max: params.length, line: i });
+		const signature = signatureOf(params);
+		if (!functions.has(match[1])) {
+			functions.set(match[1], []);
+		}
+		functions.get(match[1]).push({ min: signature.min, max: signature.max, line: i, receiver: signature.receiver });
 	}
 	const diagnostics = [];
 	if (!functions.size) {
@@ -2592,18 +2620,36 @@ function argumentCountDiagnostics(lines, code) {
 		const callPattern = /([\u0600-\u06FFa-zA-Z0-9_]+)\s*\(/g;
 		let found;
 		while ((found = callPattern.exec(code[i])) !== null) {
-			const definition = functions.get(found[1]);
-			if (!definition || definition.line === i) {
+			const definitions = functions.get(found[1]);
+			if (!definitions) {
 				continue;
 			}
-			const inside = argumentsInside(code[i], found.index + found[0].length - 1);
+			// القيم نفسها من السطر الأصلي: النصوص متقنّعة في code، فـ(\"س\") كانت بتتحسب صفر معامل
+			const inside = argumentsInside(lines[i], found.index + found[0].length - 1);
 			if (inside === null) {
 				continue;
 			}
-			const count = splitParameters(inside).length;
-			if (count >= definition.min && count <= definition.max) {
+			const args = splitParameters(inside);
+			// نداء بأسماء معاملات: الترتيب مش هو ترتيب التعريف، فما نحكمش
+			if (args.some((arg) => isNamedArgument(arg))) {
 				continue;
 			}
+			const member = found.index > 0 && lines[i].charAt(found.index - 1) === '.';
+			const count = inside.trim() ? args.length : 0;
+			const fits = definitions.some((definition) => {
+				if (definition.line === i) {
+					return true;
+				}
+				// نداء على كائن: المستلم ممكن يتحسب معامل أول (دالة صنف) وممكن لأ (دالة وحدة)
+				const withReceiver = count + 1;
+				const low = member ? count : count;
+				const high = member ? withReceiver : count;
+				return (low >= definition.min && low <= definition.max) || (high >= definition.min && high <= definition.max);
+			});
+			if (fits) {
+				continue;
+			}
+			const definition = definitions[0];
 			const expected = definition.min === definition.max ? `${definition.min}` : `${definition.min}–${definition.max}`;
 			diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${found[1]}" تأخذ ${expected} معامل، والنداء هنا بـ${count}`, 'arity'));
 		}
@@ -2611,9 +2657,128 @@ function argumentCountDiagnostics(lines, code) {
 	return diagnostics;
 }
 
+// المدى الحقيقي للمعاملات: القيم الافتراضية اختيارية، واللي بعد «*» مفتاحي مش مكاني
+function signatureOf(params) {
+	let positional = 0;
+	let optional = 0;
+	let receiver = false;
+	let keywordOnly = false;
+	for (let index = 0; index < params.length; index++) {
+		const param = params[index].trim();
+		if (!param) {
+			continue;
+		}
+		if (param === '*') {
+			keywordOnly = true;
+			continue;
+		}
+		if (param.slice(0, 2) === '**') {
+			return { min: 0, max: Infinity, receiver: receiver };
+		}
+		if (param.charAt(0) === '*') {
+			return { min: index === 0 ? 0 : 0, max: Infinity, receiver: receiver };
+		}
+		if (index === 0 && param === 'هذا') {
+			receiver = true;
+		}
+		if (keywordOnly) {
+			continue;
+		}
+		positional += 1;
+		if (param.indexOf('=') !== -1) {
+			optional += 1;
+		}
+	}
+	return { min: positional - optional, max: positional, receiver: receiver };
+}
+
+function isNamedArgument(arg) {
+	const text = String(arg);
+	const at = text.indexOf('=');
+	if (at <= 0) {
+		return false;
+	}
+	const before = text.slice(at - 1, at + 1);
+	const after = text.slice(at, at + 2);
+	return before !== '=' && before !== '!' && before !== '<' && before !== '>' && after !== '==';
+}
+
 // trimStart محتاجة Chrome 66، وأقل نسخة معلنة 58، فبنستخدم تعبير نمطي بدالها
 function leadingTrim(text) {
 	return String(text).replace(/^[ \t]+/, '');
+}
+
+// فحص الأقواس على مستوى الملف كله: القوس ممكن يتقسم على سطور، فالحكم في آخر الملف
+function bracketDiagnostics(lines) {
+	const stack = [];
+	const diagnostics = [];
+	let quote = null;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		let j = 0;
+		while (j < line.length) {
+			if (quote) {
+				if (line.slice(j, j + 3) === quote) {
+					quote = null;
+					j += 3;
+					continue;
+				}
+				j++;
+				continue;
+			}
+			const ch = line.charAt(j);
+			if (ch === '#') {
+				break;
+			}
+			const triple = line.slice(j, j + 3);
+			if (triple === '"""' || triple === "'''") {
+				quote = triple;
+				j += 3;
+				continue;
+			}
+			if (ch === '"' || ch === "'") {
+				j++;
+				while (j < line.length) {
+					if (line.charAt(j) === '\\') {
+						j += 2;
+						continue;
+					}
+					if (line.charAt(j) === ch) {
+						j++;
+						break;
+					}
+					j++;
+				}
+				continue;
+			}
+			if (ch === '(' || ch === '[' || ch === '{') {
+				stack.push({ ch: ch, line: i, col: j });
+				j++;
+				continue;
+			}
+			if (ch === ')' || ch === ']' || ch === '}') {
+				const open = stack.pop();
+				if (!open) {
+					diagnostics.push(diagnosticAt(i, j, j + 1, 'قوس غالق بلا فاتح', 'bracket-close'));
+				} else if (!closingMatches(open.ch, ch)) {
+					diagnostics.push(diagnosticAt(i, j, j + 1, 'القوس الغالق لا يطابق الفاتح', 'bracket-mismatch'));
+				}
+				j++;
+				continue;
+			}
+			j++;
+		}
+	}
+	for (const open of stack) {
+		diagnostics.push(diagnosticAt(open.line, open.col, open.col + 1, 'قوس غير مغلق', 'bracket-open'));
+	}
+	return diagnostics;
+}
+
+function closingMatches(open, close) {
+	return (
+		(open === '(' && close === ')') || (open === '[' && close === ']') || (open === '{' && close === '}')
+	);
 }
 
 function computeDiagnostics(document) {
@@ -2629,6 +2794,11 @@ function computeDiagnostics(document) {
 			continue;
 		}
 		if (!startsWithKeyword(line, BLOCK_OPENERS)) {
+			continue;
+		}
+		// بلوك في سطر واحد: اللي بعد النقطتين شفرة، فمفيش سطر متزحزح بعده
+		const colonAt = trimmed.indexOf(':');
+		if (colonAt !== -1 && trimmed.slice(colonAt + 1).trim()) {
 			continue;
 		}
 		// السطر اللي بعد فاتحة البلوك لازم يكون متزحزح، إلا لو البلوك فاضي
@@ -2657,6 +2827,7 @@ function computeDiagnostics(document) {
 
 	diagnostics.push(...mixedIndentDiagnostics(lines));
 	diagnostics.push(...legacyKeywordDiagnostics(code));
+	diagnostics.push(...bracketDiagnostics(lines));
 	diagnostics.push(...unusedImportDiagnostics(text, lines, code));
 	diagnostics.push(...duplicateDefinitionDiagnostics(lines, code));
 	diagnostics.push(...argumentCountDiagnostics(lines, code));

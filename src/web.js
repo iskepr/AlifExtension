@@ -903,13 +903,15 @@ function registerWordCompletion() {
 			const typedRange = position && document.getWordRangeAtPosition ? document.getWordRangeAtPosition(position, WORD_AT_POSITION) : null;
 			const typed = typedRange ? document.getText(typedRange) : '';
 			// لو المستخدم كتب النقطتين بنفسه، المقتطف اللي بيكمّل سطر بلوك لازم ياكلها
-			// بدل ما يطلع نقطتين ورا بعض
-			let colonAfterWord = false;
-			if (typedRange && typedRange.end) {
-				const after = document.getText(
-					new vscode.Range(typedRange.end, new vscode.Position(typedRange.end.line, typedRange.end.character + 1))
-				);
-				colonAfterWord = after === ':';
+			// بدل ما يطلع نقطتين ورا بعض. النقطتين ممكن تكون قبل المؤشر أو بعده
+			let colonIndex = -1;
+			if (position) {
+				const line = document.lineAt(position.line).text;
+				if (line.charAt(position.character) === ':') {
+					colonIndex = position.character;
+				} else if (line.charAt(position.character - 1) === ':') {
+					colonIndex = position.character - 1;
+				}
 			}
 			const definitions = documentDefinitions(lines);
 			const scope = enclosingScope(lines, position ? position.line : 0);
@@ -951,8 +953,16 @@ function registerWordCompletion() {
 				// الاسم والبادئة الاتنين يفتحوا المقتطف، وإلا اللي بيكتب جزء من الاسم ما يشوفهوش
 				item.filterText = name + ' ' + snippet.prefix;
 				const firstLine = body.split('\n')[0].trim();
-				if (colonAfterWord && typedRange && firstLine.endsWith(':')) {
-					item.range = new vscode.Range(typedRange.start, new vscode.Position(typedRange.end.line, typedRange.end.character + 1));
+				if (colonIndex !== -1 && firstLine.endsWith(':')) {
+					// بداية الاستبدال: بداية الكلمة لو معروفة، وإلا أول حرف مش مسافة قبل النقطتين
+					let start = typedRange ? typedRange.start.character : colonIndex;
+					if (!typedRange) {
+						const line = document.lineAt(position.line).text;
+						while (start > 0 && /[^\s]/.test(line.charAt(start - 1))) {
+							start--;
+						}
+					}
+					item.range = new vscode.Range(new vscode.Position(position.line, start), new vscode.Position(position.line, colonIndex + 1));
 				}
 				// المقتطف اللي اسمه هو الكلمة المكتوبة بالظبط بيجي قبل كلمة اللغة
 				const score = name === typed ? SNIPPET_EXACT_SCORE : SNIPPET_SCORE;

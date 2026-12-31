@@ -103,6 +103,12 @@
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "alif.stopRun",
+          "when": "alif.running"
+        }
+      ],
       "editor/title/run": [
         {
           "command": "alif.runCode",

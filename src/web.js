@@ -48,7 +48,7 @@ const DOCS = {
 	اواذا:
 		"أداة تُستخدم بعد 'اذا' لإضافة شرط جديد يُنفذ في حال لم يتحقق الشرط الأول.\n\nمثال:\n\nاذا س < ص\n\n    اطبع('س أصغر من ص')\n\nاواذا س = ص\n\n    اطبع('س تساوي ص')",
 	والا: "أداة تُستخدم مع 'اذا' و 'اواذا' لتنفيذ شفرة معين في حال لم تتحقق أي من الشروط السابقة.\n\nمثال:\n\nاذا س < ص\n\n    اطبع('س أصغر من ص')\n\nوالا\n\n    اطبع('س أكبر من أو يساوي ص')",
-	لاجل: "حلقة تكرارية تُستخدم لتنفيذ الشفرة عدة مرات بناءً على نطاق محدد.\n\nمثال:\n\nلاجل ب في مدى(10)\n\n    اطبع(ب)\n\nتتكرر الحلقة من 0 إلى 9 يعني 10 مرات، وتطبع قيمة ب في كل تكرار.",
+	لاجل: "حلقة تكرارية تُستخدم لتنفيذ الشفرة عدة مرات بناءً على نطاق محدد.\n\nمثال:\n\nلاجل ب في مدى(10)\n\n    اطبع(ب)\n\nتتكرر الحلقة من 0 إلى 9، أي 10 مرات، وتطبع قيمة ب في كل تكرار.",
 	لكل: "حلقة تكرارية تُنفذ الشفرة عدة مرات بناءً على نطاق محدد، وهي الكلمة الحالية بدلًا من 'لاجل'.\n\nمثال:\n\nلكل ب في مدى(10)\n\n    اطبع(ب)",
 	ارجع: "دالة تُستخدم داخل الدوال لإرجاع قيمة معينة عند استدعاء الدالة.",
 	استمر:
@@ -243,7 +243,7 @@ function registerHoverProvider(context) {
 
 const SIGNATURES = {
 	اطبع: { label: 'اطبع(القيمة)', params: ['القيمة المطلوب طباعتها'] },
-	ادخل: { label: 'ادخل(الرسالة)', params: ['الرسالة اللي تظهر للمستخدم'] },
+	ادخل: { label: 'ادخل(الرسالة)', params: ['الرسالة التي تظهر للمستخدم'] },
 	مدى: { label: 'مدى(النهاية) أو مدى(البداية, النهاية)', params: ['البداية', 'النهاية'] },
 	نوع: { label: 'نوع(القيمة)', params: ['القيمة'] },
 	طول: { label: 'طول(القيمة)', params: ['النص أو المصفوفة'] },
@@ -390,7 +390,7 @@ function registerOnTypeFormatter() {
 function registerFormatCommand() {
 	return vscode.commands.registerCommand('alif.formatDocument', async () => {
 		if (!activeEditor()) {
-			vscode.window.showInformationMessage('افتح ملف الف الأول.');
+			vscode.window.showInformationMessage('افتح ملف الف أولًا.');
 			return;
 		}
 		await vscode.commands.executeCommand('editor.action.formatDocument');
@@ -1881,7 +1881,7 @@ function unusedImportActions(document) {
 			continue;
 		}
 		const action = new vscode.CodeAction(
-			`شيل الاستيراد غير المستخدم: ${local}`,
+			`احذف الاستيراد غير المستخدم: ${local}`,
 			vscode.CodeActionKind.QuickFix
 		);
 		const first = entry.start ? entry.start.line : line;
@@ -2505,7 +2505,7 @@ function mixedIndentDiagnostics(lines) {
 		}
 		const lead = lines[i].slice(0, indentOf(lines[i]));
 		if (lead.includes(' ') && lead.includes('\t')) {
-			diagnostics.push(diagnosticAt(i, 0, lead.length, 'التزحزح فيه مسافات وتابات مع بعض، وده بيلخبط بلوكات الكود', 'mixed-indentation'));
+			diagnostics.push(diagnosticAt(i, 0, lead.length, 'التزحزح يجمع مسافات وتابات معًا، وهذا يُشوّش بلوكات الكود', 'mixed-indentation'));
 		}
 	}
 	return diagnostics;
@@ -2539,7 +2539,7 @@ function unusedImportDiagnostics(text, lines, code) {
 			continue;
 		}
 		const line = entry.at.line;
-		diagnostics.push(diagnosticAt(line, 0, (lines[line] || '').length, `الاستيراد "${name}" مش مستخدم في الملف`, 'unused-import'));
+		diagnostics.push(diagnosticAt(line, 0, (lines[line] || '').length, `الاستيراد "${name}" غير مستخدم في الملف`, 'unused-import'));
 	}
 	return diagnostics;
 }
@@ -2559,7 +2559,7 @@ function duplicateDefinitionDiagnostics(lines, code) {
 			seen.set(key, i);
 			continue;
 		}
-		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${match[1]}" متعرّف قبل كده في نفس النطاق (سطر ${first + 1})`, 'duplicate-definition'));
+		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${match[1]}" معرّف من قبل في النطاق نفسه (السطر ${first + 1})`, 'duplicate-definition'));
 	}
 	return diagnostics;
 }
@@ -2605,7 +2605,7 @@ function argumentCountDiagnostics(lines, code) {
 				continue;
 			}
 			const expected = definition.min === definition.max ? `${definition.min}` : `${definition.min}–${definition.max}`;
-			diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${found[1]}" بتاخد ${expected} معامل، والنداء هنا بـ${count}`, 'arity'));
+			diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${found[1]}" تأخذ ${expected} معامل، والنداء هنا بـ${count}`, 'arity'));
 		}
 	}
 	return diagnostics;
@@ -2647,7 +2647,7 @@ function computeDiagnostics(document) {
 			diagnostics.push(
 				makeDiagnostic(
 					new vscode.Range(next, 0, next, nextLine.length),
-					`السطر اللي بعد "${trimmed.split(/[\s(]/)[0]}" لازم يكون متزحزح جوه البلوك`,
+					`السطر التالي لـ"${trimmed.split(/[\s(]/)[0]}" يجب أن يكون متزحزحًا داخل البلوك`,
 					vscode.DiagnosticSeverity.Warning,
 					'block-indent'
 				)
@@ -2680,7 +2680,7 @@ function legacyKeywordDiagnostics(code) {
 			diagnostics.push(
 				makeDiagnostic(
 					new vscode.Range(i, start, i, start + 'لاجل'.length),
-					'«لاجل» بقت «لكل» في اللغة.',
+					'«لاجل» أصبحت «لكل» في اللغة.',
 					vscode.DiagnosticSeverity.Warning,
 					'legacy-for'
 				)
@@ -2926,14 +2926,14 @@ function registerRunCommand() {
 	return vscode.commands.registerCommand('alif.runCode', async () => {
 		const editor = activeEditor();
 		if (!editor) {
-			vscode.window.showInformationMessage('افتح ملف الف الأول.');
+			vscode.window.showInformationMessage('افتح ملف الف أولًا.');
 			return;
 		}
 		if (!isWorkspaceTrusted()) {
 			vscode.window.showWarningMessage(
 				hasWorkspaceTrustApi()
-					? 'الإضافة مش بتشغّل كود في مجلد مش موثوق. وثّق المجلد (Trust) الأول وبعدين شغّل.'
-					: 'النسخة دي من VS Code مفيهاش توثيق المجلدات (Workspace Trust، من إصدار 1.56). حدّث VS Code الأول عشان تقدر تشغّل الملف.'
+					? 'الإضافة لا تشغّل الكود في مجلد غير موثوق. وثّق المجلد (Trust) أولًا ثم شغّل.'
+					: 'هذه النسخة من VS Code لا تحتوي على توثيق المجلدات (Workspace Trust، منذ الإصدار 1.56). حدّث VS Code أولًا لتتمكن من تشغيل الملف.'
 			);
 			return;
 		}
@@ -2950,7 +2950,7 @@ async function runOnDesktop(editor) {
 	const document = editor.document;
 	if (document.uri.scheme !== 'file') {
 		vscode.window.showInformationMessage(
-			'المستند ده مش ملف على القرص، فمينفعش يتشغّل بالمفسّر المحلي. احفظه في ملف الأول.'
+			'هذا المستند ليس ملفًا على القرص، لذا لا يمكن تشغيله بالمفسّر المحلي. احفظه في ملف أولًا.'
 		);
 		return;
 	}
@@ -2964,7 +2964,7 @@ async function runOnDesktop(editor) {
 	const exe = findInterpreter();
 	if (!exe) {
 		const choice = await vscode.window.showWarningMessage(
-			'مفيش مفسّر الف على الجهاز. حدّد مساره في الإعداد alif.interpreterPath، أو شغّل على سيرفر التشغيل.',
+			'لا يوجد مفسّر الف على الجهاز. حدّد مساره في الإعداد alif.interpreterPath، أو شغّل عبر سيرفر التشغيل.',
 			'افتح الإعداد',
 			'شغّل عبر السيرفر'
 		);
@@ -3070,7 +3070,7 @@ function playgroundChannel() {
 // السيرفر على خطة مجانية وبيصحى بعد سكون، فأول اتصال بياخد وقت: بنستنى ونعيد بدل ما نفشل فورًا
 function connectPlayground(output) {
 	if (typeof WebSocket === 'undefined') {
-		return Promise.reject(new Error('WebSocket مش متاح في البيئة دي'));
+		return Promise.reject(new Error('WebSocket غير متاح في هذه البيئة'));
 	}
 	return new Promise((resolve, reject) => {
 		let tries = 0;
@@ -3167,7 +3167,7 @@ function finishRun(output, notice, exitCode) {
 		output.error(notice);
 	}
 	if (typeof exitCode === 'number' && exitCode !== 0) {
-		output.error('كود الخروج: ' + exitCode);
+		output.error('رمز الخروج: ' + exitCode);
 	}
 }
 
@@ -3177,16 +3177,16 @@ function stopRun() {
 	if (terminal) {
 		terminal.dispose();
 		terminal = null;
-		vscode.window.showInformationMessage('اتقفلت طرفية التشغيل، والمفسّر وقف.');
+		vscode.window.showInformationMessage('أُغلقت طرفية التشغيل، وتوقف المفسّر.');
 		return;
 	}
 	const output = playgroundChannel();
 	if (!playgroundBusy) {
-		vscode.window.showInformationMessage('مفيش برنامج شغال دلوقتي.');
+		vscode.window.showInformationMessage('لا يوجد برنامج قيد التشغيل الآن.');
 		return;
 	}
 	runGeneration += 1;
-	finishRun(output, 'اتقفل الاتصال. البرنامج بيكمل على السيرفر لحد ما يخلص، مفيش أمر إيقاف في بروتوكول التشغيل.');
+	finishRun(output, 'انقطع الاتصال. يستمر البرنامج على السيرفر حتى ينتهي، ولا يوجد أمر إيقاف في بروتوكول التشغيل.');
 }
 
 function markErrorLine(editor, text) {
@@ -3214,7 +3214,7 @@ function markErrorLine(editor, text) {
 
 function askForInput() {
 	vscode.window
-		.showInputBox({ prompt: 'البرنامج مستني إدخال', placeHolder: 'اكتب سطر واحد' })
+		.showInputBox({ prompt: 'البرنامج بانتظار إدخال', placeHolder: 'اكتب سطرًا واحدًا' })
 		.then((value) => {
 			if (playgroundSocket && playgroundSocket.readyState === 1) {
 				playgroundSocket.send(JSON.stringify({ type: 'input', text: value == null ? '' : value }));
@@ -3267,7 +3267,7 @@ async function runInBrowser(editor) {
 	const output = playgroundChannel();
 	output.show(true);
 	if (playgroundBusy) {
-		output.appendLine('فيه برنامج شغال بالفعل. اضغط إيقاف الأول.');
+		output.appendLine('هناك برنامج قيد التشغيل بالفعل. اضغط إيقاف أولًا.');
 		return;
 	}
 	output.clear();
@@ -3284,10 +3284,10 @@ async function runInBrowser(editor) {
 			return;
 		}
 		if (String((error && error.message) || error).indexOf('WebSocket') !== -1) {
-			finishRun(output, 'البيئة دي ما فيهاش WebSocket، فالتشغيل عبر السيرفر مش متاح فيها. شغّل المفسّر المحلي.');
+			finishRun(output, 'هذه البيئة لا تحتوي على WebSocket، لذا التشغيل عبر السيرفر غير متاح فيها. شغّل المفسّر المحلي.');
 			return;
 		}
-		finishRun(output, 'مش قادر أوصل بسيرفر التشغيل بعد ' + PLAYGROUND_TRIES + ' محاولات. اتأكد من الإنترنت وجرب تاني.');
+		finishRun(output, 'تعذّر الاتصال بسيرفر التشغيل بعد ' + PLAYGROUND_TRIES + ' محاولات. تحقق من الاتصال بالإنترنت وحاول مرة أخرى.');
 		return;
 	}
 	noteServerReachable();
@@ -3301,7 +3301,7 @@ async function runInBrowser(editor) {
 	socket.onclose = () => {
 		playgroundSocket = null;
 		if (playgroundBusy) {
-			finishRun(output, 'الاتصال بالسيرفر اتقطع قبل ما البرنامج يخلص.');
+			finishRun(output, 'انقطع الاتصال بالسيرفر قبل أن ينتهي البرنامج.');
 		}
 	};
 	socket.send(JSON.stringify({ type: 'run', code: source }));
@@ -3331,9 +3331,9 @@ const SAMPLE = `# مثال بلغة الف
 اذا س == 3:
     اطبع("تم")
 والا:
-    اطبع("لسه")
+    اطبع("ليس بعد")
 
-# السطر اللي تحت إنجليزي، لازم يفضل من الشمال لليمين
+# السطر التالي بالإنجليزية، ويجب أن يبقى من اليسار إلى اليمين
 اطبع("const total = 1 + 2;")
 `;
 
@@ -3444,10 +3444,10 @@ function statusText() {
 
 function statusTooltip() {
 	if (alifVersion.source === 'local' && alifVersion.version) {
-		return 'إصدار لغة ألف اللي شغال: ' + alifVersion.version + ' (من المفسّر المحلي: ' + alifVersion.command + ')';
+		return 'إصدار لغة ألف قيد التشغيل: ' + alifVersion.version + ' (من المفسّر المحلي: ' + alifVersion.command + ')';
 	}
 	if (alifVersion.source === 'server') {
-		return 'متصل بسيرفر التشغيل. بروتوكول السيرفر مش بيرجّع رقم إصدار، فمفيش رقم هنا.';
+		return 'متصل بسيرفر التشغيل. بروتوكول السيرفر لا يعيد رقم إصدار، لذا لا يوجد رقم هنا.';
 	}
 	return '';
 }

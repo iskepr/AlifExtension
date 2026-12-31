@@ -2708,6 +2708,125 @@ function leadingTrim(text) {
 	return String(text).replace(/^[ \t]+/, '');
 }
 
+// نصوص وأرقام: نص مش مقفول، ورقم بصيغة غير صالحة، ونقطتين ناقصة بعد فاتحة كتلة
+function literalDiagnostics(lines) {
+	const diagnostics = [];
+	let quote = null;
+	let quoteLine = 0;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		const openedInside = quote !== null;
+		let j = 0;
+		while (j < line.length) {
+			if (quote) {
+				if (line.slice(j, j + 3) === quote) {
+					quote = null;
+					j += 3;
+					continue;
+				}
+				j++;
+				continue;
+			}
+			const ch = line.charAt(j);
+			if (ch === '#') {
+				break;
+			}
+			const triple = line.slice(j, j + 3);
+			if (triple === '"""' || triple === "'''") {
+				quote = triple;
+				quoteLine = i;
+				j += 3;
+				continue;
+			}
+			if (ch === '"' || ch === "'") {
+				const start = j;
+				j++;
+				let closed = false;
+				while (j < line.length) {
+					if (line.charAt(j) === '\\') {
+						j += 2;
+						continue;
+					}
+					if (line.charAt(j) === ch) {
+						j++;
+						closed = true;
+						break;
+					}
+					j++;
+				}
+				if (!closed) {
+					diagnostics.push(diagnosticAt(i, start, start + 1, 'نص لم يتم إنهاؤه في هذا السطر', 'unterminated-string'));
+				}
+				continue;
+			}
+			j++;
+		}
+		if (openedInside) {
+			continue;
+		}
+		const masked = maskCode(line);
+		numberDiagnostics(masked, i, diagnostics);
+	}
+	if (quote) {
+		diagnostics.push(diagnosticAt(quoteLine, 0, lines[quoteLine].length, 'نص متعدد الأسطر لم يتم إنهاؤه', 'unterminated-string'));
+	}
+	return diagnostics;
+}
+
+function numberDiagnostics(masked, line, diagnostics) {
+	// بادئات الأنظمة في ألف عربية ولاتينية: س/x للستعشري، ث/b للثنائي، م/o للثماني
+	const rules = [
+		{ pattern: /(^|[^\w\u0600-\u06FF])0[xX\u0633](?![0-9a-fA-F_])/, message: 'رقم ستعشري غير صحيح' },
+		{ pattern: /(^|[^\w\u0600-\u06FF])0[bB\u062B](?![01_])/, message: 'رقم ثنائي غير صحيح' },
+		{ pattern: /(^|[^\w\u0600-\u06FF])0[oO\u0645](?![0-7_])/, message: 'رقم ثماني غير صحيح' }
+	];
+	for (const rule of rules) {
+		const found = rule.pattern.exec(masked);
+		if (found) {
+			diagnostics.push(diagnosticAt(line, found.index, found.index + found[0].length, rule.message, 'number-literal'));
+		}
+	}
+}
+
+// نقطتين ناقصة بعد فاتحة كتلة: السطر اللي بعده متزحزح، والشرط مش مكمّل على سطر تاني
+function colonDiagnostics(lines) {
+	const diagnostics = [];
+	for (let i = 0; i < lines.length; i++) {
+		const masked = maskCode(lines[i]);
+		const trimmed = masked.trim();
+		if (!trimmed || !startsWithKeyword(trimmed, BLOCK_OPENERS)) {
+			continue;
+		}
+		const last = trimmed.charAt(trimmed.length - 1);
+		if (last === ':' || last === ',' || last === '\\') {
+			continue;
+		}
+		// بلوك في سطر واحد: النقطتين موجودة وبعدها شفرة
+		const colonAt = trimmed.indexOf(':');
+		if (colonAt !== -1 && trimmed.slice(colonAt + 1).trim()) {
+			continue;
+		}
+		if (openBrackets(trimmed) !== 0) {
+			continue;
+		}
+		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `نسيت ':' بعد "${trimmed.split(/[\s(]/)[0]}"`, 'missing-colon'));
+	}
+	return diagnostics;
+}
+
+function openBrackets(text) {
+	let depth = 0;
+	for (let index = 0; index < text.length; index++) {
+		const ch = text.charAt(index);
+		if (ch === '(' || ch === '[' || ch === '{') {
+			depth++;
+		} else if (ch === ')' || ch === ']' || ch === '}') {
+			depth--;
+		}
+	}
+	return depth;
+}
+
 // فحص الأقواس على مستوى الملف كله: القوس ممكن يتقسم على سطور، فالحكم في آخر الملف
 function bracketDiagnostics(lines) {
 	const stack = [];
@@ -2828,6 +2947,8 @@ function computeDiagnostics(document) {
 	diagnostics.push(...mixedIndentDiagnostics(lines));
 	diagnostics.push(...legacyKeywordDiagnostics(code));
 	diagnostics.push(...bracketDiagnostics(lines));
+	diagnostics.push(...literalDiagnostics(lines));
+	diagnostics.push(...colonDiagnostics(lines));
 	diagnostics.push(...unusedImportDiagnostics(text, lines, code));
 	diagnostics.push(...duplicateDefinitionDiagnostics(lines, code));
 	diagnostics.push(...argumentCountDiagnostics(lines, code));

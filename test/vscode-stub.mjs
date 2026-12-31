@@ -163,6 +163,9 @@ export function createVscode() {
 						if (index !== -1) {
 							api.window.terminals.splice(index, 1);
 						}
+						// زي VS Code: قفل الطرفية بينادي close بتاع الـpty وبعدها بيبلّغ المستمعين
+						if (pty && pty.close) pty.close();
+						if (log.handlers.onDidCloseTerminal) log.handlers.onDidCloseTerminal(terminal);
 					},
 					exitStatus: undefined,
 				};
@@ -173,7 +176,10 @@ export function createVscode() {
 			},
 			onDidChangeVisibleTextEditors: () => record(log.listeners, 'onDidChangeVisibleTextEditors'),
 			onDidChangeActiveTextEditor: () => record(log.listeners, 'onDidChangeActiveTextEditor'),
-			onDidCloseTerminal: () => record(log.listeners, 'onDidCloseTerminal'),
+			onDidCloseTerminal: (callback) => {
+				log.handlers.onDidCloseTerminal = callback;
+				return disposable();
+			},
 			withProgress: (_options, task) =>
 				task({ report: () => {} }, { isCancellationRequested: false, onCancellationRequested: () => disposable() }),
 			registerWebviewPanelSerializer: () => record(log.providers, { kind: 'webviewSerializer' }),

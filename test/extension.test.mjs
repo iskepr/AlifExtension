@@ -1246,7 +1246,7 @@ test('مخطط الملف بيرجّع الدوال والأصناف والمت�
 });
 
 // أقل نسخة معلنة في المانيفست هي اللي بيتشحن عليها الملف، فممنوع أي صيغة أو API أحدث منها.
-// VS Code 1.14 = Electron 1.7 / Chrome 58، فمفيش Unicode property escapes ولا lookbehind
+// أقل نسخة معلنة 1.40 = Electron 4 / Chrome 69، والقايمة دي أضيق من كده بالعمد
 // ولا optional chaining ولا nullish coalescing ولا أي API اتضافت بعد Chrome 58.
 test('الملف اللي بيتشحن ما فيهوش صيغة ولا API أحدث من أقل نسخة معلنة', () => {
 	const source = read('src/web.js');
@@ -2394,4 +2394,209 @@ test('تشخيصات المعجم: نص غير منتهٍ ورقم غير صحي
 	// نقطتين ناقصة بعد فاتحة كتلة
 	assert.deepEqual(codesOf('اذا س > 1\n\tاطبع(س)\n'), ['missing-colon'], 'النقطتين الناقصة مش متنبّه عليها');
 	assert.deepEqual(codesOf('دالة أ()\n\tارجع 1\n'), ['missing-colon'], 'النقطتين الناقصة بعد دالة مش متنبّه عليها');
+});
+
+test('قفل طرفية التشغيل بيوقف البرنامج وينضّف الحالة بدل ما تفضل عالقة', async () => {
+	class OpenSocket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) this.onopen();
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	const sockets = [];
+	class RecordingSocket extends OpenSocket {
+		constructor() {
+			super();
+			sockets.push(this);
+		}
+	}
+	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
+		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
+	});
+	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/close.alif', toString: () => 'file:///tmp/close.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اطبع("مرحبا")',
+			save: async () => true,
+		},
+	};
+	const realSocket = globalThis.WebSocket;
+	globalThis.WebSocket = RecordingSocket;
+	try {
+		await command('alif.runCode')();
+	} finally {
+		globalThis.WebSocket = realSocket;
+	}
+	const terminal = log.terminals[0];
+	assert.ok(terminal && terminal.pty, 'مسار المتصفح مفتحش طرفية');
+	const stopItem = log.statusBar.find((item) => item.command === 'alif.stopRun');
+	assert.equal(stopItem.visible, true, 'زر الإيقاف مش ظاهر وقت التشغيل');
+
+	// المستخدم قفل الطرفية بنفسه: الاتصال يتقفل والحالة تتنضّف
+	terminal.dispose();
+	assert.equal(sockets[0].readyState, 3, 'المقبس فضل مفتوح بعد قفل الطرفية، يعني البرنامج بيفضل شغال على السيرفر');
+	assert.equal(stopItem.visible, false, 'زر الإيقاف فضل ظاهر بعد قفل الطرفية');
+
+	// التشغيل اللي بعده بيمشي من غير رسالة «فيه برنامج شغال بالفعل»
+	log.notices.length = 0;
+	globalThis.WebSocket = RecordingSocket;
+	try {
+		await command('alif.runCode')();
+	} finally {
+		globalThis.WebSocket = realSocket;
+	}
+	const stuck = log.notices.find((notice) => /قيد التشغيل بالفعل/.test(String(notice.message)));
+	assert.equal(stuck, undefined, 'التشغيل الجديد اتحجب بحالة عالقة بعد قفل الطرفية');
+	assert.equal(sockets.length, 2, 'التشغيل الجديد ما فتحش اتصال جديد');
+});
+
+test('لصق سطرين من ويندوز في طرفية التشغيل ما يبعتش سطر فاضي بينهم', async () => {
+	class OpenSocket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) this.onopen();
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	const sockets = [];
+	class RecordingSocket extends OpenSocket {
+		constructor() {
+			super();
+			sockets.push(this);
+		}
+	}
+	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
+		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
+	});
+	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/paste.alif', toString: () => 'file:///tmp/paste.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اسم = ادخل("اسمك: ")',
+			save: async () => true,
+		},
+	};
+	const realSocket = globalThis.WebSocket;
+	globalThis.WebSocket = RecordingSocket;
+	try {
+		await command('alif.runCode')();
+	} finally {
+		globalThis.WebSocket = realSocket;
+	}
+	const terminal = log.terminals[0];
+	terminal.pty.handleInput('محمد\r\nسيد\r\n');
+	const inputs = sockets[0].sent.slice(1).map((raw) => JSON.parse(raw)).filter((frame) => frame.type === 'input');
+	assert.deepEqual(
+		inputs.map((frame) => frame.text),
+		['محمد', 'سيد'],
+		'لصق سطرين بـCRLF بعت سطور غلط: ' + JSON.stringify(inputs)
+	);
+});
+
+test('عدد المعاملات: فاصلة أو قوس جوه نص مش معامل، والمعامل المتغير بيسقّط شرط العدد', () => {
+	const { log, api } = activate();
+	const codesFor = (text) => {
+		const document = fakeDocument(api, text, '/tmp/arity.alif');
+		log.handlers.onDidOpen(document);
+		const set = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return set.items.map((item) => item.code.value);
+	};
+
+	// فاصلة جوه نص مش بتقسّم المعاملات
+	assert.deepEqual(
+		codesFor('دالة واحدة(س):\n\tارجع س\nواحدة("أ،ب")\n'),
+		[],
+		'فاصلة جوه نص اتحسبت معامل زيادة'
+	);
+	// قوس جوه نص مش بيلخبط عدّ الأقواس
+	assert.deepEqual(codesFor('دالة واحدة(س):\n\tارجع س\nواحدة(")")\n'), [], 'قوس جوه نص اتسبب في تشخيص');
+	// دالة بمعاملات متغيرة بس: النداء بلا معاملات سليم
+	assert.deepEqual(codesFor('دالة جمع(*اعداد):\n\tارجع 1\nجمع()\n'), [], 'دالة بمعاملات متغيرة اتشخّصت غلط');
+	// معامل متغير مع معامل مطلوب قبله: الناقص بيتشخّص
+	const missing = codesFor('دالة جمع(س، *اعداد):\n\tارجع س\nجمع()\n');
+	assert.equal(missing.filter((code) => code === 'arity').length, 1, 'المعامل المطلوب الناقص ما اتشخّصش');
+	// والنداء بمعامل واحد أو أكتر سليم
+	assert.deepEqual(
+		codesFor('دالة جمع(س، *اعداد):\n\tارجع س\nجمع(1)\nجمع(1، 2، 3)\n'),
+		[],
+		'نداء دالة بمعاملات متغيرة اتشخّص غلط'
+	);
+});
+
+test('مخرج البرنامج بأسطر LF بس بيتعرض مصطف في طرفية التشغيل', async () => {
+	class OpenSocket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) this.onopen();
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	const sockets = [];
+	class RecordingSocket extends OpenSocket {
+		constructor() {
+			super();
+			sockets.push(this);
+		}
+	}
+	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
+		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
+	});
+	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/lf.alif', toString: () => 'file:///tmp/lf.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اطبع("أ")',
+			save: async () => true,
+		},
+	};
+	const realSocket = globalThis.WebSocket;
+	globalThis.WebSocket = RecordingSocket;
+	try {
+		await command('alif.runCode')();
+	} finally {
+		globalThis.WebSocket = realSocket;
+	}
+	const terminal = log.terminals[0];
+	// السيرفر بيبعت أسطر بـ\n بس: لازم تنزل مصطفة، مش سطر مع كل سطر
+	sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'أ\nب\n' }) });
+	const written = terminal.written.join('');
+	assert.ok(written.includes('أ\r\nب\r\n'), 'أسطر LF اتعرضت غلط في الطرفية: ' + JSON.stringify(written));
 });

@@ -196,7 +196,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          OUT="$GITHUB_WORKSPACE/dist/aliflang-${{ needs.prepare.outputs.version }}.vsix"
+          OUT="$GITHUB_WORKSPACE/dist/vscode-alif-${{ needs.prepare.outputs.version }}.vsix"
           npx --yes @vscode/vsce@4.1.1 package --no-dependencies --out "$OUT"
           cd "$GITHUB_WORKSPACE/dist"
           sha256sum "$(basename "$OUT")" > SHA256SUMS.txt
@@ -273,10 +273,10 @@ jobs:
           {
             echo "## إضافة ألف — الإصدار ${VER}"
             echo ""
-            echo "**التثبيت:** نزّل ملف \`aliflang-${VER}.vsix\` من المرفقات، وبعدين:"
+            echo "**التثبيت:** نزّل ملف \`vscode-alif-${VER}.vsix\` من المرفقات، وبعدين:"
             echo ""
             echo '```'
-            echo "code --install-extension aliflang-${VER}.vsix"
+            echo "code --install-extension vscode-alif-${VER}.vsix"
             echo '```'
             echo ""
             echo "أو من Open VSX: https://open-vsx.org/extension/${PUBLISHER}/${EXT_NAME}"
@@ -305,13 +305,13 @@ jobs:
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: "aliflang ${{ needs.prepare.outputs.version }}"
+          name: "اضافة الف ل vscode اصدار ${{ needs.prepare.outputs.version }}"
           body_path: release_notes.md
           draft: false
           prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
           generate_release_notes: false
           files: |
-            dist/aliflang-${{ needs.prepare.outputs.version }}.vsix
+            dist/vscode-alif-${{ needs.prepare.outputs.version }}.vsix
             dist/SHA256SUMS.txt
 
   # ====================================================

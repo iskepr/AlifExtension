@@ -2738,10 +2738,100 @@ test('المؤشر بعد النقطتين مباشرة: المقتطف يستب
 	assert.equal(conditional.range.start.character, 0, 'بداية النطاق غلط');
 	assert.equal(conditional.range.end.character, 4, 'نهاية النطاق لازم تشمل النقطتين');
 
-	// ومحاكاة الاستبدال الفعلي: الناتج ما فيهوش نقطتين ورا بعض
+	// ومحاكاة الاستبدال الفعلي: الناتج كامل، بالنقطتين مرة واحدة وبجسم المقتطف
 	const body = String(conditional.insertText.value || '');
+	assert.ok(body.trim().length > 0, 'جسم المقتطف فاضي');
+	assert.ok(body.split('\n')[0].trim().endsWith(':'), 'جسم المقتطف مش سطر بلوك');
 	const start = conditional.range.start.character;
 	const end = conditional.range.end.character;
 	const applied = text.slice(0, start) + body + text.slice(end);
-	assert.ok(!/::/.test(applied), 'الاستبدال خلّى نقطتين ورا بعض: ' + JSON.stringify(applied));
+	assert.equal(applied, body, 'الناتج مش هو جسم المقتطف: ' + JSON.stringify(applied));
+	assert.equal((applied.match(/:/g) || []).length, (body.match(/:/g) || []).length, 'في نقطتين زيادة في الناتج');
+
+	// قاموس أو نص فيه نقطتين: المقتطف ما ياكلهمش
+	const dict = fakeDocument(api, 'س = {"مفتاح": 1}', '/tmp/dict.alif');
+	const dictItems = providerOf(log, 'completion').provideCompletionItems(dict, new api.Position(0, 11));
+	const dictSnippet = dictItems.find((item) => item.kind === api.CompletionItemKind.Snippet && item.range);
+	assert.equal(dictSnippet, undefined, 'مقتطف بلوك مد نطاقه على مفتاح قاموس');
+
+	const insideString = fakeDocument(api, 'س = "اذا:"', '/tmp/str.alif');
+	const strItems = providerOf(log, 'completion').provideCompletionItems(insideString, new api.Position(0, 9));
+	const strSnippet = strItems.find((item) => item.kind === api.CompletionItemKind.Snippet && item.range);
+	assert.equal(strSnippet, undefined, 'مقتطف بلوك مد نطاقه على نص');
+});
+
+test('حواف من المراجعة: هروب داخل النص الثلاثي، طرح بلا مسافة، وCRLF على استدعاءين', () => {
+	const { log, api } = activate();
+	const codesFor = (text) => {
+		const document = fakeDocument(api, text, '/tmp/edges.alif');
+		log.handlers.onDidOpen(document);
+		const set = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return set.items.map((item) => item.code.value);
+	};
+
+	// نص ثلاثي جواه علامة تنصيص ثلاثية مهرّبة: لسه نص، ما ينفعش يتقفل ولا يتنبّه على اللي بعده
+	assert.deepEqual(codesFor('ن = """\n\\"\\"\\"\n"أ" - 1\n"""\n'), [], 'الهروب داخل النص الثلاثي اتفهم كإغلاق');
+	// طرح بلا مسافة بعد العامل
+	assert.deepEqual(codesFor('س = "نص"\nص = س -1\n'), ['string-type'], 'الطرح بلا مسافة ما اتشخّصش');
+	// إسناد مركّب مش عملية طرح
+	assert.deepEqual(codesFor('س = "نص"\nس -= 1\n'), [], 'الإسناد المركب اتفهم كطرح');
+	// طرح جوه شرط فيه == على نفس السطر
+	assert.deepEqual(codesFor('س = "نص"\nاذا س - 1 == 0:\n\tاطبع(1)\n'), ['string-type'], 'الطرح جوه شرط فيه == اتخطى');
+});
+
+test('CRLF مقسوم على استدعاءين في طرفية التشغيل ما يبعتش سطرًا فاضيًا', async () => {
+	class OpenSocket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) this.onopen();
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	const sockets = [];
+	class RecordingSocket extends OpenSocket {
+		constructor() {
+			super();
+			sockets.push(this);
+		}
+	}
+	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
+		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
+	});
+	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/split.alif', toString: () => 'file:///tmp/split.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اسم = ادخل("اسمك: ")',
+			save: async () => true,
+		},
+	};
+	const realSocket = globalThis.WebSocket;
+	globalThis.WebSocket = RecordingSocket;
+	try {
+		await command('alif.runCode')();
+	} finally {
+		globalThis.WebSocket = realSocket;
+	}
+	const terminal = log.terminals[0];
+	terminal.pty.handleInput('محمد\r');
+	terminal.pty.handleInput('\n');
+	terminal.pty.handleInput('سيد\r\n');
+	const inputs = sockets[0].sent.slice(1).map((raw) => JSON.parse(raw)).filter((frame) => frame.type === 'input');
+	assert.deepEqual(
+		inputs.map((frame) => frame.text),
+		['محمد', 'سيد'],
+		'CRLF المقسوم على استدعاءين بعت سطور غلط: ' + JSON.stringify(inputs)
+	);
 });

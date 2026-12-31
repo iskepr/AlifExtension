@@ -4050,6 +4050,7 @@ function showRunView() {
 function disposeRunView() {
 	runInput = '';
 	runPty = null;
+	askingInput = false;
 	if (runTerminal) {
 		const terminal = runTerminal;
 		runTerminal = null;
@@ -4074,14 +4075,19 @@ function runInTerminalEnabled() {
 function openRunView() {
 	disposeRunView();
 	if (runInTerminalEnabled() && openRunTerminal()) {
-		return;
+		return true;
 	}
 	openRunChannel();
+	return !!runChannel;
 }
 
 function openRunChannel() {
 	if (!runChannel && vscode.window.createOutputChannel) {
-		runChannel = vscode.window.createOutputChannel('الف');
+		try {
+			runChannel = vscode.window.createOutputChannel('الف');
+		} catch (error) {
+			runChannel = null;
+		}
 	}
 	if (!runChannel) {
 		// مفيش طرفية ولا لوحة: نبلّغ بدل ما يضيع المخرج في صمت
@@ -4437,7 +4443,10 @@ async function runInBrowser(editor) {
 		vscode.window.showInformationMessage('هناك برنامج قيد التشغيل بالفعل. اضغط «إيقاف» في شريط الحالة أو Ctrl+C في الطرفية.');
 		return;
 	}
-	openRunView();
+	if (!openRunView()) {
+		// الرسالة ظهرت من openRunChannel، ومن غير واجهة مفيش تشغيل
+		return;
+	}
 	const output = runOutput();
 	output.show();
 	setRunning(true);

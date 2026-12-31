@@ -4050,7 +4050,7 @@ function showRunView() {
 function disposeRunView() {
 	runInput = '';
 	runPty = null;
-	askingInput = false;
+	inputPrompt = 0;
 	if (runTerminal) {
 		const terminal = runTerminal;
 		runTerminal = null;
@@ -4163,29 +4163,34 @@ function sendRunInput(text) {
 	}
 }
 
-let askingInput = false;
+// رقم صندوق الإدخال المفتوح، وصفر يعني مفيش: صندوق تشغيل قديم ما يقفلش صندوق التشغيل الجديد
+let inputPrompt = 0;
 
 // لوحة المخرجات مالهاش إدخال: بنسأل سطر واحد في صندوق إدخال لما البرنامج يطلب
 function askForInput() {
-	if (askingInput) {
+	if (inputPrompt) {
 		return;
 	}
-	askingInput = true;
+	const box = ++inputPrompt;
 	const generation = runGeneration;
 	vscode.window
 		.showInputBox({ prompt: 'البرنامج بانتظار إدخال', placeHolder: 'اكتب سطرًا واحدًا' })
 		.then(
 			(value) => {
-				askingInput = false;
+				closeInputPrompt(box);
 				// تشغيل جديد بدأ والصندوق لسه مفتوح: الإدخال مش بتاعه
 				if (generation === runGeneration) {
 					sendRunInput(value == null ? '' : value);
 				}
 			},
-			() => {
-				askingInput = false;
-			}
+			() => closeInputPrompt(box)
 		);
+}
+
+function closeInputPrompt(box) {
+	if (box === inputPrompt) {
+		inputPrompt = 0;
+	}
 }
 
 let lastInputWasCR = false;

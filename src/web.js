@@ -2939,8 +2939,14 @@ function makeDiagnostic(range, message, severity, code) {
 	return diagnostic;
 }
 
+const ERROR_DIAGNOSTIC_CODES = new Set([
+	'قوس_مفتوح', 'قوس_بلا_فاتح', 'قوس_غير_مطابق', 'نص_غير_منتهي', 'نص_ثلاثي_غير_منتهي',
+	'رقم_غير_صالح', 'نقطتان_ناقصة', 'عدد_المعاملات', 'نوع_غير_متوافق', 'تزحزح_ناقص'
+]);
+
 function diagnosticAt(line, start, end, message, code) {
-	return makeDiagnostic(new vscode.Range(line, start, line, end), message, vscode.DiagnosticSeverity.Warning, code);
+	const severity = ERROR_DIAGNOSTIC_CODES.has(code) ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning;
+	return makeDiagnostic(new vscode.Range(line, start, line, end), message, severity, code);
 }
 
 // تزحزح فيه مسافات وتابات مع بعض: بيخبّط البلوكات لأن العرض بيتغير من محرر لمحرر
@@ -2952,7 +2958,7 @@ function mixedIndentDiagnostics(lines) {
 		}
 		const lead = lines[i].slice(0, indentOf(lines[i]));
 		if (lead.includes(' ') && lead.includes('\t')) {
-			diagnostics.push(diagnosticAt(i, 0, lead.length, 'التزحزح يجمع مسافات ومحارف جدولة معًا، وهذا يُشوّش كتل الشفرة', 'mixed-indentation'));
+			diagnostics.push(diagnosticAt(i, 0, lead.length, 'التزحزح يجمع مسافات ومحارف جدولة معًا، وهذا يُشوّش كتل الشفرة', 'تزحزح_مختلط'));
 		}
 	}
 	return diagnostics;
@@ -2986,7 +2992,7 @@ function unusedImportDiagnostics(text, lines, code) {
 			continue;
 		}
 		const line = entry.at.line;
-		diagnostics.push(diagnosticAt(line, 0, (lines[line] || '').length, `الاستيراد "${name}" غير مستخدم في الملف`, 'unused-import'));
+		diagnostics.push(diagnosticAt(line, 0, (lines[line] || '').length, `الاستيراد "${name}" غير مستخدم في الملف`, 'استيراد_غير_مستخدم'));
 	}
 	return diagnostics;
 }
@@ -3031,7 +3037,7 @@ function duplicateDefinitionDiagnostics(lines, code) {
 		if (first.kind !== 'دالة' || match[0].slice(0, 4) !== 'دالة' || first.signature !== signature) {
 			continue;
 		}
-		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${match[1]}" سبق تعريفه في النطاق نفسه (السطر ${first.line + 1})`, 'duplicate-definition'));
+		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${match[1]}" سبق تعريفه في النطاق نفسه (السطر ${first.line + 1})`, 'تعريف_مكرر'));
 	}
 	return diagnostics;
 }
@@ -3098,7 +3104,7 @@ function argumentCountDiagnostics(lines, code) {
 			}
 			const definition = definitions[0];
 			const expected = definition.min === definition.max ? `${definition.min}` : `${definition.min}–${definition.max}`;
-			diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${found[1]}" تأخذ ${expected} معامل، والنداء هنا بـ${count}`, 'arity'));
+			diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${found[1]}" تأخذ ${expected} معامل، والنداء هنا بـ${count}`, 'عدد_المعاملات'));
 		}
 	}
 	return diagnostics;
@@ -3208,7 +3214,7 @@ function literalDiagnostics(lines) {
 					j++;
 				}
 				if (!closed) {
-					diagnostics.push(diagnosticAt(i, start, start + 1, 'نص لم يتم إنهاؤه في هذا السطر', 'unterminated-string'));
+					diagnostics.push(diagnosticAt(i, start, start + 1, 'نص لم يتم إنهاؤه في هذا السطر', 'نص_غير_منتهي'));
 				}
 				continue;
 			}
@@ -3221,7 +3227,7 @@ function literalDiagnostics(lines) {
 		numberDiagnostics(masked, i, diagnostics);
 	}
 	if (quote) {
-		diagnostics.push(diagnosticAt(quoteLine, 0, lines[quoteLine].length, 'نص متعدد الأسطر لم يتم إنهاؤه', 'unterminated-string'));
+		diagnostics.push(diagnosticAt(quoteLine, 0, lines[quoteLine].length, 'نص متعدد الأسطر لم يتم إنهاؤه', 'نص_ثلاثي_غير_منتهي'));
 	}
 	return diagnostics;
 }
@@ -3247,7 +3253,7 @@ function numberDiagnostics(masked, line, diagnostics) {
 					digits.split('').every((ch) => rule.digits.test(ch) || /[\u0600-\u06FF]/.test(ch));
 				if (!valid) {
 					const start = found.index + found[1].length;
-					diagnostics.push(diagnosticAt(line, start, start + 2 + digits.length, rule.message, 'number-literal'));
+					diagnostics.push(diagnosticAt(line, start, start + 2 + digits.length, rule.message, 'رقم_غير_صالح'));
 				}
 			}
 		}
@@ -3275,7 +3281,7 @@ function colonDiagnostics(lines) {
 		if (openBrackets(trimmed) !== 0) {
 			continue;
 		}
-		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `نسيت ':' بعد "${trimmed.split(/[\s(]/)[0]}"`, 'missing-colon'));
+		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `نسيت ':' بعد "${trimmed.split(/[\s(]/)[0]}"`, 'نقطتان_ناقصة'));
 	}
 	return diagnostics;
 }
@@ -3456,7 +3462,7 @@ function typeDiagnostics(lines, code) {
 		// نص ثابت جنبه عامل ممنوع: "نص" - 1
 		for (const hit of blockedStringOperations(lines[i])) {
 			diagnostics.push(
-				diagnosticAt(i, hit.start, hit.end, `نص ثابت مع ${STRING_BLOCKED_OPS[hit.op]}: ألف بتسمح بضرب النص في رقم للتكرار، ولا تسمح بـ${STRING_BLOCKED_OPS[hit.op]} على النص`, 'string-type')
+				diagnosticAt(i, hit.start, hit.end, `نص ثابت مع ${STRING_BLOCKED_OPS[hit.op]}: ألف بتسمح بضرب النص في رقم للتكرار، ولا تسمح بـ${STRING_BLOCKED_OPS[hit.op]} على النص`, 'نوع_غير_متوافق')
 			);
 		}
 		// اسم مربوط بنص، وجاء بعد عامل ممنوع
@@ -3470,7 +3476,7 @@ function typeDiagnostics(lines, code) {
 				const op = hit[2];
 				const at = hit.index + hit[1].length;
 				diagnostics.push(
-					diagnosticAt(i, at, at + name.length + 1, `"${name}" نص حسب تعريفه في السطر ${stringLine + 1}، و${STRING_BLOCKED_OPS[op]} على النص غير مسموح في ألف`, 'string-type')
+					diagnosticAt(i, at, at + name.length + 1, `"${name}" نص حسب تعريفه في السطر ${stringLine + 1}، و${STRING_BLOCKED_OPS[op]} على النص غير مسموح في ألف`, 'نوع_غير_متوافق')
 				);
 			}
 		}
@@ -3547,9 +3553,9 @@ function bracketDiagnostics(lines) {
 			if (ch === ')' || ch === ']' || ch === '}') {
 				const open = stack.pop();
 				if (!open) {
-					diagnostics.push(diagnosticAt(i, j, j + 1, 'قوس غالق بلا فاتح', 'bracket-close'));
+					diagnostics.push(diagnosticAt(i, j, j + 1, 'قوس غالق بلا فاتح', 'قوس_بلا_فاتح'));
 				} else if (!closingMatches(open.ch, ch)) {
-					diagnostics.push(diagnosticAt(i, j, j + 1, 'القوس الغالق لا يطابق الفاتح', 'bracket-mismatch'));
+					diagnostics.push(diagnosticAt(i, j, j + 1, 'القوس الغالق لا يطابق الفاتح', 'قوس_غير_مطابق'));
 				}
 				j++;
 				continue;
@@ -3558,7 +3564,7 @@ function bracketDiagnostics(lines) {
 		}
 	}
 	for (const open of stack) {
-		diagnostics.push(diagnosticAt(open.line, open.col, open.col + 1, 'قوس غير مغلق', 'bracket-open'));
+		diagnostics.push(diagnosticAt(open.line, open.col, open.col + 1, 'قوس غير مغلق', 'قوس_مفتوح'));
 	}
 	return diagnostics;
 }
@@ -3603,11 +3609,12 @@ function computeDiagnostics(document) {
 		}
 		if (indentOf(nextLine) <= indentOf(line)) {
 			diagnostics.push(
-				makeDiagnostic(
-					new vscode.Range(next, 0, next, nextLine.length),
+				diagnosticAt(
+					next,
+					0,
+					nextLine.length,
 					`السطر التالي لـ"${trimmed.split(/[\s(]/)[0]}" يجب أن يكون متزحزحًا داخل الكتلة`,
-					vscode.DiagnosticSeverity.Warning,
-					'block-indent'
+					'تزحزح_ناقص'
 				)
 			);
 		}
@@ -3644,7 +3651,7 @@ function legacyKeywordDiagnostics(code) {
 					new vscode.Range(i, start, i, start + 'لاجل'.length),
 					'«لاجل» أصبحت «لكل» في اللغة.',
 					vscode.DiagnosticSeverity.Warning,
-					'legacy-for'
+					'كلمة_قديمة'
 				)
 			);
 		}

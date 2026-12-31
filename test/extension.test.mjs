@@ -2263,3 +2263,94 @@ test('التشغيل في المتصفح بيقبل إدخال، وبيقف من
 	const notice = log.notices.at(-1).message;
 	assert.match(notice, /حالة التشغيل العالقة/, 'الإيقاف بلا تشغيل ما شرحش أنه نظّف الحالة');
 });
+
+test('تشخيص الأقواس: غير مغلق في نداء أو تعريف، وغالق بلا فاتح، وغير متطابق', () => {
+	const { log, api } = activate();
+	const codesFor = (text) => {
+		const document = {
+			languageId: 'alif',
+			lineCount: text.split('\n').length,
+			uri: { scheme: 'file', fsPath: '/tmp/b.alif', toString: () => 'file:///tmp/b.alif' },
+			getText: () => text,
+		};
+		log.handlers.onDidOpen(document);
+		const set = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return set.items.map((item) => ({ code: item.code && item.code.value, line: item.range.start.line, message: item.message }));
+	};
+
+	// نداء سطر قوسه ما اتقفلش: التشخيص على سطر الفتح
+	const openCall = codesFor('اطبع("س"\nس = 1\n');
+	const callIssue = openCall.filter((item) => item.code === 'bracket-open');
+	assert.equal(callIssue.length, 1, 'القوس غير المغلق في النداء ما اتشخّصش: ' + JSON.stringify(openCall));
+	assert.equal(callIssue[0].line, 0, 'التشخيص اتحط على سطر غلط');
+
+	// تعريف دالة قوسه ما اتقفلش
+	const openDef = codesFor('دالة تتبع(الارتفاع، الكتلة = 0.045\n');
+	assert.equal(openDef.filter((item) => item.code === 'bracket-open').length, 1, 'قوس تعريف الدالة ما اتشخّصش');
+
+	// نداء مقسوم على سطرين سليم: مفيش تشخيص
+	assert.deepEqual(codesFor('اطبع(\n    "س"\n)\n'), [], 'نداء على أكتر من سطر اتشخّص غلط');
+
+	// قوس غالق بلا فاتح
+	const extra = codesFor('اطبع("س"))\n');
+	assert.equal(extra.filter((item) => item.code === 'bracket-close').length, 1, 'القوس الزايد ما اتشخّصش');
+
+	// قوس غالق لا يطابق الفاتح
+	const mismatch = codesFor('اطبع("س"]\n');
+	assert.equal(mismatch.filter((item) => item.code === 'bracket-mismatch').length, 1, 'عدم التطابق ما اتشخّصش');
+
+	// أقواس جوه نص أو تعليق أو نص متعدد السطور: مفيش تشخيص
+	assert.deepEqual(codesFor('اطبع("(")\n# (\n'), [], 'قوس جوه نص أو تعليق اتشخّص غلط');
+	assert.deepEqual(codesFor('ن = """\n( ]\n"""\n'), [], 'قوس جوه نص متعدد السطور اتشخّص غلط');
+});
+
+test('كود ألف السليم ما بيطلعش أي تشخيص: أنماط مكتبة ألف الرسمية', () => {
+	const { log } = activate();
+	const codesFor = (text) => {
+		const document = {
+			languageId: 'alif',
+			lineCount: text.split('\n').length,
+			uri: { scheme: 'file', fsPath: '/tmp/lib.aliflib', toString: () => 'file:///tmp/lib.aliflib' },
+			getText: () => text,
+		};
+		log.handlers.onDidOpen(document);
+		const set = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return set.items.map((item) => (item.code && item.code.value) + ': ' + item.message);
+	};
+
+	// صنفان بنفس أسماء الدوال، ودالة صنف بمعامل «هذا»، ومعاملات مفتاحية بعد «*»، واستيراد نجمي
+	const library = [
+		'استورد برمجيات_الترميز',
+		'من برمجيات_الترميز استورد *',
+		'',
+		'صنف الترميز:',
+		'\tدالة ترميز(هذا, مدخل, اخطاء="strict"):',
+		'\t\tارجع مدخل',
+		'',
+		'صنف مرمز_تزايدي:',
+		'\tدالة ترميز(هذا, مدخل):',
+		'\t\tارجع مدخل',
+		'',
+		'دالة _ثبت(وحدة, اخرى, *, تجاوز=خطأ):',
+		'\tارجع صح',
+		'',
+		'دالة نادِ(كائن):',
+		'\t_ثبت(كائن, 1)',
+		'\tارجع كائن.ترميز("س")',
+		'',
+		'دالة _حالة():',
+		'\tاذا 1:',
+		'\t\tدالة _داخل():',
+		'\t\t\tارجع صح',
+		'\tوالا:',
+		'\t\tدالة _داخل():',
+		'\t\t\tارجع خطأ',
+		'',
+		'اذا 1: ارجع 1',
+	].join('\n');
+	assert.deepEqual(codesFor(library), [], 'كود سليم طلعت عليه تشخيصات');
+
+	// والأخطاء الحقيقية لسه بتتلقّط
+	const broken = ['دالة أ(س, ص):', '\tارجع س', '', 'أ(1)'].join('\n');
+	assert.match(codesFor(broken).join(' | '), /arity/, 'نداء بعدد معاملات غلط ما اتشخّصش');
+});

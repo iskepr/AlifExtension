@@ -22,6 +22,40 @@ const contributes = pkg.contributes || {};
 
 const SOURCE = read('src', 'web.js');
 
+// المقتطفات بقت جوه web.js نفسها: بنقراها من الكود عشان الاختبارات تفحص نفس اللي بيتبعت
+// الاسم ممكن يتكرر من مصدرين (كلمة لغة ومقتطف مثلًا)، بشرط إن المستخدم يفرّق بينهم
+function indistinguishableDuplicates(items) {
+	const byLabel = new Map();
+	for (const item of items) {
+		const label = String(item.label);
+		if (!byLabel.has(label)) {
+			byLabel.set(label, []);
+		}
+		byLabel.get(label).push({ kind: item.kind, detail: String(item.detail || '') });
+	}
+	const bad = [];
+	for (const [label, entries] of byLabel) {
+		if (entries.length < 2) {
+			continue;
+		}
+		const kinds = new Set(entries.map((entry) => entry.kind));
+		const details = new Set(entries.map((entry) => entry.detail));
+		if (kinds.size < entries.length || details.size < entries.length) {
+			bad.push(label);
+		}
+	}
+	return bad;
+}
+
+function snippetsFromSource() {
+	const start = SOURCE.indexOf('const SNIPPETS = ');
+	assert.notEqual(start, -1, 'مفيش SNIPPETS في web.js');
+	const from = SOURCE.indexOf('{', start);
+	const end = SOURCE.indexOf('\n};', from);
+	assert.notEqual(end, -1, 'SNIPPETS مش مقفولة صح');
+	return JSON.parse(SOURCE.slice(from, end + 2));
+}
+
 function loadExtension(vscodeApi, extraModules = {}) {
 	const factory = new Function('module', 'exports', 'require', SOURCE);
 	const mod = { exports: {} };
@@ -143,7 +177,6 @@ test('كل ملف بيشاور عليه المانيفست موجود فعلًا
 		if (language.configuration) referenced.add(language.configuration);
 	}
 	for (const grammar of contributes.grammars || []) referenced.add(grammar.path);
-	for (const snippet of contributes.snippets || []) referenced.add(snippet.path);
 	for (const theme of contributes.themes || []) referenced.add(theme.path);
 	for (const iconTheme of contributes.iconThemes || []) referenced.add(iconTheme.path);
 	if (contributes.configuration && contributes.configuration.path) referenced.add(contributes.configuration.path);
@@ -528,9 +561,7 @@ test('قواعد اللغة (tmLanguage) سليمة', () => {
 });
 
 test('الـsnippets سليمة', () => {
-	const snippetEntry = (contributes.snippets || [])[0];
-	assert.ok(snippetEntry, 'مفيش snippets معلنة');
-	const snippets = JSON.parse(read(snippetEntry.path));
+	const snippets = snippetsFromSource();
 
 	const names = Object.keys(snippets);
 	assert.ok(names.length > 0, 'ملف الـsnippets فاضي');
@@ -577,7 +608,7 @@ test('نصوص الواجهة بالفصحى من غير كلمات عامية',
 		...contributes.commands.map((command) => command.title),
 		...Object.values(contributes.configuration.properties).map((property) => property.markdownDescription),
 	];
-	const snippets = JSON.parse(read(contributes.snippets[0].path));
+	const snippets = snippetsFromSource();
 	for (const [name, snippet] of Object.entries(snippets)) {
 		display.push(name, snippet.description);
 	}
@@ -1310,7 +1341,7 @@ test('خط الأساس: كل أمر في المانيفست متسجل، ومف
 });
 
 test('خط الأساس: المقاطع 45، وكل مقطع له prefix وbody ووصف', () => {
-	const snippets = JSON.parse(read('src', 'snippets', 'alif.json'));
+	const snippets = snippetsFromSource();
 	const names = Object.keys(snippets);
 	assert.equal(names.length, 45, 'عدد المقاطع اتغير');
 	for (const name of names) {
@@ -1491,7 +1522,7 @@ test('طي البلوكات: الدالة والصنف والشرط والتعل
 });
 
 test('المقاطع: كل prefix فريد، والجديد مبني على كلمات اللغة', () => {
-	const snippets = JSON.parse(read('src', 'snippets', 'alif.json'));
+	const snippets = snippetsFromSource();
 	const prefixes = Object.values(snippets).map((snippet) => String(snippet.prefix));
 	assert.equal(new Set(prefixes).size, prefixes.length, 'في prefix متكرر بين المقاطع');
 
@@ -1835,7 +1866,7 @@ test('الإكمال بيرتّب بالأقرب نطاقًا والأكتر ا�
 	// الترتيب اللي حسبناه هو اللي بيتعرض
 	const sortTexts = items.map((item) => String(item.sortText));
 	assert.deepEqual([...sortTexts].sort(), sortTexts, 'مفاتيح الترتيب مش تصاعدية');
-	assert.equal(new Set(labels).size, labels.length, 'فيه اقتراحات مكررة');
+	assert.deepEqual(indistinguishableDuplicates(items), [], 'فيه اقتراحات متكررة من غير ما تفرّق بينها');
 });
 
 test('مخطط الملف: نهاية جوه المدى، وإعادة الإسناد مش رمز جديد، والمتغير مش حاوية', () => {
@@ -2102,8 +2133,8 @@ test('الإكمال مابيكررش اسم من المكتبة موجود في
 	// الاسم لازم ييجي من المكتبة مرة واحدة بالظبط: مرة من غير اقتراح، ومرتين لو اتكرر
 	const libraryCopies = labels.filter((label) => label === 'قرب');
 	assert.equal(libraryCopies.length, 1, 'اسم المكتبة ظهر ' + libraryCopies.length + ' مرة بدل مرة واحدة');
-	const repeated = labels.filter((label, index) => labels.indexOf(label) !== index);
-	assert.equal(repeated.length, 0, 'في اقتراح مكرر: ' + repeated.slice(0, 5).join('، '));
+	const repeated = indistinguishableDuplicates(items);
+	assert.deepEqual(repeated, [], 'في اقتراح مكرر من غير تفريق: ' + repeated.slice(0, 5).join('، '));
 });
 
 test('«لاجل» بتتشخّص بره النصوص والتعليقات وإصلاحها «لكل»', async () => {
@@ -2599,4 +2630,23 @@ test('مخرج البرنامج بأسطر LF بس بيتعرض مصطف في ط
 	sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'أ\nب\n' }) });
 	const written = terminal.written.join('');
 	assert.ok(written.includes('أ\r\nب\r\n'), 'أسطر LF اتعرضت غلط في الطرفية: ' + JSON.stringify(written));
+});
+
+test('ترتيب الإكمال: رموز المستخدم، ثم المقتطف المطابق تمامًا، ثم كلمة اللغة', () => {
+	const { log, api } = activate();
+	const text = ['جوه_النطاق = 1', 'ارجع'].join('\n');
+	const document = fakeDocument(api, text);
+	const items = providerOf(log, 'completion').provideCompletionItems(document, new api.Position(1, 4));
+	const indexOf = (label, kind) => items.findIndex((item) => String(item.label) === label && (kind === undefined || item.kind === kind));
+	const snippet = indexOf('ارجع', api.CompletionItemKind.Snippet);
+	const keyword = indexOf('ارجع', api.CompletionItemKind.Keyword);
+	const userSymbol = indexOf('جوه_النطاق');
+	assert.ok(snippet !== -1, 'مفيش مقتطف اسمه «ارجع»');
+	assert.ok(keyword !== -1, 'مفيش كلمة لغة اسمها «ارجع»');
+	assert.ok(userSymbol !== -1, 'رمز المستخدم مش في الإكمال');
+	assert.ok(userSymbol < snippet, 'رمز المستخدم مش قبل المقتطف');
+	assert.ok(snippet < keyword, 'المقتطف المطابق تمامًا مش قبل كلمة اللغة');
+	// المقتطف بيحط نص جاهز، مش الكلمة بس
+	const snippetItem = items[snippet];
+	assert.ok(snippetItem.insertText && String(snippetItem.insertText.value || '').includes('ارجع'), 'المقتطف مش بيحط جسم جاهز');
 });

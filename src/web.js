@@ -3229,6 +3229,140 @@ function colonDiagnostics(lines) {
 	return diagnostics;
 }
 
+// ألف بتسمح بضرب النص في رقم (تكرار)، وبتمنع الطرح والقسمة والباقي عليه.
+// الفحص ده بيفترض افتراضًا صريحًا: الاسم اللي بيتحط له نص مرة واحدة في الملف ومش بيتغير،
+// أو نص ثابت مكتوب في السطر نفسه. أي حالة تانية مش بنحكم عليها.
+const STRING_BLOCKED_OPS = { '-': 'الطرح', '/': 'القسمة', '%': 'حساب الباقي' };
+
+function stringLiteralAt(text) {
+	const trimmed = text.trim();
+	if (trimmed.length < 2) {
+		return null;
+	}
+	const first = trimmed.charAt(0);
+	const last = trimmed.charAt(trimmed.length - 1);
+	if ((first === '"' || first === "'") && last === first) {
+		return trimmed;
+	}
+	return null;
+}
+
+// نصوص السطر وموضع نهايتها، عشان نعرف العامل اللي بعد النص من غير ما نتلخبط في علامات التنصيص
+function blockedStringOperations(line) {
+	const hits = [];
+	let i = 0;
+	while (i < line.length) {
+		const ch = line.charAt(i);
+		if (ch === '#') {
+			break;
+		}
+		if (ch === '"' || ch === "'") {
+			const start = i;
+			i++;
+			while (i < line.length) {
+				if (line.charAt(i) === '\\') {
+					i += 2;
+					continue;
+				}
+				if (line.charAt(i) === ch) {
+					i++;
+					break;
+				}
+				i++;
+			}
+			let j = i;
+			while (j < line.length && (line.charAt(j) === ' ' || line.charAt(j) === '\t')) {
+				j++;
+			}
+			const op = line.charAt(j);
+			if (STRING_BLOCKED_OPS[op] && line.charAt(j + 1) !== '=') {
+				let k = j + 1;
+				while (k < line.length && (line.charAt(k) === ' ' || line.charAt(k) === '\t')) {
+					k++;
+				}
+				// لازم يبقى بعد العامل قيمة، مش قوس قافل أو نهاية سطر
+				if (k < line.length && ')]}'.indexOf(line.charAt(k)) === -1) {
+					hits.push({ start: start, end: k, op: op });
+				}
+			}
+			continue;
+		}
+		i++;
+	}
+	return hits;
+}
+
+function typeDiagnostics(lines, code) {
+	const diagnostics = [];
+	const assignments = new Map();
+	const params = new Set();
+	for (let i = 0; i < code.length; i++) {
+		const definition = /^\s*دالة\s+[\u0600-\u06FFa-zA-Z0-9_]+\s*\(([^)]*)\)/.exec(code[i]);
+		if (definition) {
+			for (const param of definition[1].split(/[,،]/)) {
+				const name = param.trim().split(/[=*\s]/)[0];
+				if (name) {
+					params.add(name);
+				}
+			}
+		}
+		const assign = /^\s*([\u0600-\u06FFa-zA-Z0-9_]+)\s*=\s*(.*)$/.exec(lines[i]);
+		if (!assign) {
+			continue;
+		}
+		const name = assign[1];
+		const value = assign[2].trim();
+		if (!assignments.has(name)) {
+			assignments.set(name, { count: 0, stringLine: -1 });
+		}
+		const entry = assignments.get(name);
+		entry.count += 1;
+		if (stringLiteralAt(value) !== null) {
+			entry.stringLine = i;
+		}
+	}
+	// الاسم اللي بيتحط له نص مرة واحدة بس، ومش معامل دالة، ومش بيتغير في مكان تاني
+	const stringNames = new Map();
+	for (const [name, entry] of assignments) {
+		if (entry.count === 1 && entry.stringLine !== -1 && !params.has(name)) {
+			stringNames.set(name, entry.stringLine);
+		}
+	}
+
+	for (let i = 0; i < code.length; i++) {
+		const masked = code[i];
+		if (!masked.trim() || masked.trim().startsWith('#')) {
+			continue;
+		}
+		// نص ثابت جنبه عامل ممنوع: "نص" - 1
+		for (const hit of blockedStringOperations(lines[i])) {
+			diagnostics.push(
+				diagnosticAt(i, hit.start, hit.end, `نص ثابت مع ${STRING_BLOCKED_OPS[hit.op]}: ألف بتسمح بضرب النص في رقم للتكرار، ولا تسمح بـ${STRING_BLOCKED_OPS[hit.op]} على النص`, 'string-type')
+			);
+		}
+		// اسم مربوط بنص، وجاء بعد عامل ممنوع
+		for (const [name, stringLine] of stringNames) {
+			if (i === stringLine) {
+				continue;
+			}
+			const pattern = new RegExp('(^|[^\\u0600-\\u06FFa-zA-Z0-9_.])' + name + '\\s*([-\/%])(?![=\\d])', 'g');
+			let hit;
+			while ((hit = pattern.exec(masked)) !== null) {
+				const op = hit[2];
+				// سطر التعيين نفسه بيتخطى، وكمان الإسناد المركب مثل س -= 1
+				if (/^\s*[\u0600-\u06FFa-zA-Z0-9_]+\s*=/.test(masked) && masked.indexOf('=') > hit.index) {
+					continue;
+				}
+				const at = hit.index + hit[1].length;
+				diagnostics.push(
+					diagnosticAt(i, at, at + name.length + 1, `"${name}" نص حسب تعريفه في السطر ${stringLine + 1}، و${STRING_BLOCKED_OPS[op]} على النص غير مسموح في ألف`, 'string-type')
+				);
+			}
+		}
+	}
+	return diagnostics;
+}
+
 function openBrackets(text) {
 	let depth = 0;
 	for (let index = 0; index < text.length; index++) {
@@ -3364,6 +3498,7 @@ function computeDiagnostics(document) {
 	diagnostics.push(...bracketDiagnostics(lines));
 	diagnostics.push(...literalDiagnostics(lines));
 	diagnostics.push(...colonDiagnostics(lines));
+	diagnostics.push(...typeDiagnostics(lines, code));
 	diagnostics.push(...unusedImportDiagnostics(text, lines, code));
 	diagnostics.push(...duplicateDefinitionDiagnostics(lines, code));
 	diagnostics.push(...argumentCountDiagnostics(lines, code));

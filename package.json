@@ -171,12 +171,6 @@
         "path": "./src/syntaxes/alif.tmLanguage.json"
       }
     ],
-    "snippets": [
-      {
-        "language": "alif",
-        "path": "./src/snippets/alif.json"
-      }
-    ],
     "configuration": {
       "title": "Alif",
       "properties": {

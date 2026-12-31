@@ -290,7 +290,7 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	assert.match(log.notices.at(-1).message, /1\.56/, 'رسالة النسخة القديمة مش بتوضّح إن VS Code قديم');
 	api.workspace.isTrusted = true;
 
-	// متصفح: مفيش تيرمنال، والناتج في لوحة "الف"
+	// متصفح: طرفية بتقبل الإدخال، ورسالة غياب WebSocket بتوصل لها
 	api.env.uiKind = api.UIKind.Web;
 	const realWebSocket = globalThis.WebSocket;
 	delete globalThis.WebSocket;
@@ -299,14 +299,10 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	} finally {
 		globalThis.WebSocket = realWebSocket;
 	}
-	assert.equal(log.terminals.length, 2, 'مسار المتصفح فتح تيرمنال');
-	assert.equal(log.outputs.length, 1, 'مسار المتصفح مفتحش لوحة المخرجات');
-	assert.match(log.outputs[0].name, /الف/);
-	assert.match(
-		log.outputs[0].lines.join('\n'),
-		/WebSocket/,
-		'رسالة غياب WebSocket مش ظاهرة للمستخدم'
-	);
+	assert.equal(log.terminals.length, 3, 'مسار المتصفح مفتحش طرفية');
+	const runTerminal = log.terminals[2];
+	assert.match(runTerminal.name, /الف/);
+	assert.match(runTerminal.written.join(''), /WebSocket/, 'رسالة غياب WebSocket مش ظاهرة للمستخدم');
 
 	// بيئة ويب من أول التفعيل: مفيش قراءة إصدار محلي، وأول اتصال بالسيرفر بيعرض «الف · سيرفر»
 	const web = activate({ child_process: fakeChild }, (webApi) => {
@@ -461,7 +457,8 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	const sentWith = async (shell) => {
 		api.env.shell = shell;
 		await command('alif.runCode')();
-		return log.terminals[log.terminals.length - 1].sent.slice(-1)[0];
+		const desktop = log.terminals.filter((entry) => entry.name === 'alif');
+		return desktop[desktop.length - 1].sent.slice(-1)[0];
 	};
 	assert.equal(
 		await sentWith('/bin/bash'),
@@ -2194,4 +2191,75 @@ test('«لكل» موجودة في كل مكان كانت فيه «لاجل»: �
 	assert.ok(item, '«لكل» مش في الإكمال');
 	assert.equal(item.kind, api.CompletionItemKind.Keyword, '«لكل» مش كلمة مفتاحية في الإكمال');
 	assert.ok(item.documentation, '«لكل» من غير شرح');
+});
+
+test('التشغيل في المتصفح بيقبل إدخال، وبيقف من الطرفية وزر الإيقاف', async () => {
+	class OpenSocket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) this.onopen();
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	const sockets = [];
+	class RecordingSocket extends OpenSocket {
+		constructor() {
+			super();
+			sockets.push(this);
+		}
+	}
+	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
+		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
+	});
+	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/i.alif', toString: () => 'file:///tmp/i.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اسم = ادخل("اسمك: ")',
+			save: async () => true,
+		},
+	};
+	const realSocket = globalThis.WebSocket;
+	globalThis.WebSocket = RecordingSocket;
+	try {
+		await command('alif.runCode')();
+	} finally {
+		globalThis.WebSocket = realSocket;
+	}
+
+	// طرفية حقيقية: الإدخال بيتكتب جواها، ومفيش صندوق إدخال منفصل
+	const terminal = log.terminals[0];
+	assert.ok(terminal && terminal.pty, 'مسار المتصفح مفتحش طرفية');
+	assert.equal(terminal.name, 'الف', 'اسم طرفية التشغيل غلط');
+
+	const stopItem = log.statusBar.find((item) => item.command === 'alif.stopRun');
+	assert.ok(stopItem, 'مفيش زر إيقاف مربوط بأمر الإيقاف');
+	assert.equal(stopItem.visible, true, 'زر الإيقاف مش ظاهر وقت التشغيل');
+
+	terminal.pty.handleInput('محمد\r');
+	const input = JSON.parse(sockets[0].sent[1] || '{}');
+	assert.deepEqual(input, { type: 'input', text: 'محمد' }, 'السطر المكتوب في الطرفية ما اتبعتش للبرنامج');
+	assert.match(terminal.written.join(''), /محمد/, 'الطرفية ما عرضتش اللي اتكتب');
+
+	// Ctrl+C بيوقف التشغيل، والمقبس بيتقفل، وزر الإيقاف بيختفي
+	terminal.pty.handleInput('\u0003');
+	assert.equal(sockets[0].readyState, 3, 'المقبس فضل مفتوح بعد Ctrl+C');
+	assert.equal(stopItem.visible, false, 'زر الإيقاف فضل ظاهر بعد الوقوف');
+
+	// حالة عالقة: الإيقاف بلا تشغيل فعلي بينضّف ويقول للمستخدم
+	await command('alif.stopRun')();
+	const notice = log.notices.at(-1).message;
+	assert.match(notice, /حالة التشغيل العالقة/, 'الإيقاف بلا تشغيل ما شرحش أنه نظّف الحالة');
 });

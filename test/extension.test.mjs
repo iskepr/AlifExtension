@@ -2677,3 +2677,44 @@ test('فحص الأنواع: نص مع طرح أو قسمة أو باقٍ، وب
 	// معامل دالة مش افتراض صريح
 	assert.deepEqual(codesFor('دالة أ(س):\n\tارجع س - 1\n'), [], 'معامل دالة اتشخّص غلط');
 });
+
+test('الأنواع داخل نص متعدد الأسطر لا تُنبَّه، والرقم غير الصحيح بعد أول رقم يُنبَّه', () => {
+	const { log, api } = activate();
+	const codesFor = (text) => {
+		const document = fakeDocument(api, text, '/tmp/edge.alif');
+		log.handlers.onDidOpen(document);
+		const set = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return set.items.map((item) => item.code.value);
+	};
+
+	// سطر جوه نص ثلاثي مش كود، فما ينفعش يتنبّه عليه
+	assert.deepEqual(codesFor('نص = """\n"أ" - 1\n"""\n'), [], 'سطر جوه نص متعدد الأسطر اتعامل ككود');
+	// رقم بنظام عد غلط بعد أول خانة
+	assert.deepEqual(codesFor('س = 0b102\n'), ['number-literal'], 'الثنائي الغلط بعد أول رقم ما اتشخّصش');
+	assert.deepEqual(codesFor('س = 0x1G\n'), ['number-literal'], 'الستعشري الغلط بعد أول رقم ما اتشخّصش');
+	assert.deepEqual(codesFor('س = 0م189\n'), ['number-literal'], 'الثماني الغلط بعد أول رقم ما اتشخّصش');
+	// والسليم ما يتنبّهش عليه
+	assert.deepEqual(codesFor('س = 0b1010\nص = 0xFF\nع = 0م17\n'), [], 'أرقام سليمة اتشخّصت غلط');
+});
+
+test('المقتطفات: الاسم والبادئة يفتحوا الاقتراح، والنقطتين المكتوبة ما تتكررش', () => {
+	const { log, api } = activate();
+	const text = ['اذا:', ''].join('\n');
+	const document = fakeDocument(api, text);
+	const position = new api.Position(0, 3);
+	const items = providerOf(log, 'completion').provideCompletionItems(document, position);
+	const snippets = items.filter((item) => item.kind === api.CompletionItemKind.Snippet);
+	assert.ok(snippets.length > 0, 'مفيش مقتطفات في الإكمال');
+
+	// كل مقتطف بيتلقط بالاسم وبالبادئة
+	const fn = snippets.find((item) => String(item.label) === 'إنشاء دالة');
+	assert.ok(fn, 'مقتطف إنشاء دالة مش موجود');
+	assert.ok(String(fn.filterText).includes('إنشاء دالة'), 'البحث بالاسم مش شغال');
+	assert.ok(String(fn.filterText).includes('دالة'), 'البحث بالبادئة مش شغال');
+
+	// المستخدم كتب النقطتين بنفسه: المقتطف لازم ياخدها في النطاق بدل ما تطلع مرتين
+	const conditional = snippets.find((item) => String(item.label) === 'حالة شرطية');
+	assert.ok(conditional, 'مقتطف الحالة الشرطية مش موجود');
+	assert.ok(conditional.range, 'المقتطف مش بيمد نطاقه على النقطتين المكتوبة');
+	assert.equal(conditional.range.end.character, 4, 'النطاق مش شامل النقطتين');
+});

@@ -377,13 +377,13 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	const problemLines = [
 		'استورد وقت',
 		'',
-		'دالة أهلا (اسم)',
+		'دالة أهلا(اسم):',
 		'\tاطبع(اسم)',
 		'',
-		'دالة أهلا (اسم)',
+		'دالة أهلا(اسم):',
 		'\tاطبع(اسم)',
 		'',
-		'دالة تانيه (س، ص)',
+		'دالة تانيه(س، ص):',
 		'\tاطبع(س)',
 		'',
 		' \tاطبع("س")',
@@ -420,7 +420,7 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	const healthyLines = [
 		'استورد وقت',
 		'',
-		'دالة رسم (س، عرض = 10)',
+		'دالة رسم(س، عرض = 10):',
 		'\tاطبع(س، عرض)',
 		'',
 		'رسم(س)',
@@ -1528,8 +1528,8 @@ test('خط الأساس: الإكمال بيجيب أسماء المستخدمة
 test('خط الأساس: التشخيصات بتنبّه على التزحزح بس', () => {
 	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
 	const { log, api } = activate({ child_process: fakeChild });
-	const bad = fakeDocument(api, 'اذا صحيح\nاطبع(1)\n', '/ws/سيء.alif');
-	const good = fakeDocument(api, 'اذا صحيح\n    اطبع(1)\n', '/ws/سليم.alif');
+	const bad = fakeDocument(api, 'اذا صحيح:\nاطبع(1)\n', '/ws/سيء.alif');
+	const good = fakeDocument(api, 'اذا صحيح:\n    اطبع(1)\n', '/ws/سليم.alif');
 	const run = (document) => {
 		log.handlers.onDidOpen(document);
 		const last = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
@@ -2353,4 +2353,45 @@ test('كود ألف السليم ما بيطلعش أي تشخيص: أنماط �
 	// والأخطاء الحقيقية لسه بتتلقّط
 	const broken = ['دالة أ(س, ص):', '\tارجع س', '', 'أ(1)'].join('\n');
 	assert.match(codesFor(broken).join(' | '), /arity/, 'نداء بعدد معاملات غلط ما اتشخّصش');
+});
+
+test('تشخيصات المعجم: نص غير منتهٍ ورقم غير صحيح ونقطتين ناقصة، ومن غير إنذار على السليم', () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild });
+	const codesOf = (text) => {
+		const document = fakeDocument(api, text, '/ws/معجم.alif');
+		log.handlers.onDidOpen(document);
+		const set = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return set.items.map((item) => item.code.value);
+	};
+
+	// سليم: لازم يطلع صفر تشخيصات
+	const valid = [
+		'س = 5؛ ص = 9',
+		'عدد = 0ث00000011',
+		'حرف = 0س80',
+		'ثماني = 0م17',
+		'اذا س > 1: ارجع 1',
+		'نص = "مرحبا"',
+		"نص = 'مرحبا'",
+		'نص = """سطر\nسطر"""',
+		'# تعليق فيه "نص مفتوح',
+		'اطبع("علامة \\" جوه النص")',
+	];
+	for (const line of valid) {
+		const codes = codesOf(line + '\n');
+		assert.deepEqual(codes, [], 'تشخيص غلط على سطر سليم: ' + line + ' -> ' + codes.join(','));
+	}
+
+	// نص مفتوح في سطر واحد
+	assert.deepEqual(codesOf('س = "غير مكتمل\n'), ['unterminated-string'], 'النص المفتوح مش متنبّه عليه');
+	// نص ثلاثي مفتوح لآخر الملف
+	assert.deepEqual(codesOf('نص = """سطر\nسطر تاني\n'), ['unterminated-string'], 'النص الثلاثي المفتوح مش متنبّه عليه');
+	// أرقام بأنظمة عد غلط، بالبادئات العربية واللاتينية
+	assert.deepEqual(codesOf('س = 0x\n'), ['number-literal'], 'الستعشري الفاضي مش متنبّه عليه');
+	assert.deepEqual(codesOf('س = 0b2\n'), ['number-literal'], 'الثنائي الغلط مش متنبّه عليه');
+	assert.deepEqual(codesOf('س = 0م9\n'), ['number-literal'], 'الثماني الغلط مش متنبّه عليه');
+	// نقطتين ناقصة بعد فاتحة كتلة
+	assert.deepEqual(codesOf('اذا س > 1\n\tاطبع(س)\n'), ['missing-colon'], 'النقطتين الناقصة مش متنبّه عليها');
+	assert.deepEqual(codesOf('دالة أ()\n\tارجع 1\n'), ['missing-colon'], 'النقطتين الناقصة بعد دالة مش متنبّه عليها');
 });

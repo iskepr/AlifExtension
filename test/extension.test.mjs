@@ -2994,11 +2994,14 @@ test('لا طرفية ولا لوحة مخرجات: رسالة خطأ صريحة
 
 test('طلبان إدخال متتاليان بيفتحوا صندوقًا واحدًا', async () => {
 	let prompts = 0;
+	let answer = null;
 	const host = webRunHost((api, log) => {
 		log.configuration = { runInTerminal: false };
-		api.window.showInputBox = (options) => {
+		api.window.showInputBox = () => {
 			prompts += 1;
-			return new Promise((resolve) => setTimeout(() => resolve('محمد'), 20));
+			return new Promise((resolve) => {
+				answer = resolve;
+			});
 		};
 	});
 	try {
@@ -3006,8 +3009,36 @@ test('طلبان إدخال متتاليان بيفتحوا صندوقًا وا�
 		await host.run();
 		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'اسمك: ' }) });
 		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'ثم: ' }) });
-		await new Promise((resolve) => setTimeout(resolve, 60));
+		await new Promise((resolve) => setTimeout(resolve, 10));
 		assert.equal(prompts, 1, 'اتفتح أكتر من صندوق إدخال لطلب واحد');
+		assert.equal(host.sockets[0].sent.length, 1, 'إدخال اتبعت للسيرفر قبل ما المستخدم يرد');
+		answer('محمد');
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		const input = JSON.parse(host.sockets[0].sent[1] || '{}');
+		assert.deepEqual(input, { type: 'input', text: 'محمد' }, 'رد المستخدم ما اتبعتش للسيرفر');
+	} finally {
+		host.restore();
+	}
+});
+
+test('إيقاف تشغيل وصندوق إدخاله مفتوح ما بيمنعش صندوق التشغيل اللي بعده', async () => {
+	let prompts = 0;
+	const host = webRunHost((api, log) => {
+		log.configuration = { runInTerminal: false };
+		api.window.showInputBox = () => {
+			prompts += 1;
+			return new Promise(() => {});
+		};
+	});
+	try {
+		host.api.window.activeTextEditor.document.getText = () => 'اسم = ادخل("اسمك: ")';
+		await host.run();
+		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'اسمك: ' }) });
+		assert.equal(prompts, 1, 'صندوق الإدخال ما اتفتحش في التشغيل الأول');
+		host.log.commands.find((entry) => entry.id === 'alif.stopRun').callback();
+		await host.run();
+		host.sockets[1].onmessage({ data: JSON.stringify({ type: 'output', text: 'اسمك: ' }) });
+		assert.equal(prompts, 2, 'صندوق الإدخال في التشغيل الثاني اتمنع بسبب صندوق التشغيل الأول');
 	} finally {
 		host.restore();
 	}

@@ -84,7 +84,10 @@ export function createVscode() {
 			terminals: [],
 			showInformationMessage: async (message) => record(log.notices, { kind: 'info', message }),
 			showWarningMessage: async (message) => record(log.notices, { kind: 'warning', message }),
-			showErrorMessage: async (message) => record(log.notices, { kind: 'error', message }),
+			showErrorMessage: async (message) => {
+				record(log.notices, { kind: 'error', message });
+				return undefined;
+			},
 			showQuickPick: async () => undefined,
 			showInputBox: async () => undefined,
 			showTextDocument: async () => generic('showTextDocument'),

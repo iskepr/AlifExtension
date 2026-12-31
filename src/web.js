@@ -3158,6 +3158,11 @@ function literalDiagnostics(lines) {
 		let j = 0;
 		while (j < line.length) {
 			if (quote) {
+				// """ أو \'\'\' مهرّبة جوه النص مش بتقفله
+				if (line.charAt(j) === '\\') {
+					j += 2;
+					continue;
+				}
 				if (line.slice(j, j + 3) === quote) {
 					quote = null;
 					j += 3;
@@ -3295,14 +3300,16 @@ function blockedStringOperations(line) {
 		}
 		if (ch === '"' || ch === "'") {
 			const start = i;
-			i++;
+			const triple = line.slice(i, i + 3);
+			const quote = triple === '"""' || triple === "'''" ? triple : ch;
+			i += quote.length;
 			while (i < line.length) {
 				if (line.charAt(i) === '\\') {
 					i += 2;
 					continue;
 				}
-				if (line.charAt(i) === ch) {
-					i++;
+				if (line.slice(i, i + quote.length) === quote) {
+					i += quote.length;
 					break;
 				}
 				i++;
@@ -3329,6 +3336,20 @@ function blockedStringOperations(line) {
 	return hits;
 }
 
+// فهرس أول ظهور للنص بداية من موضع، مع تخطي المهرّب بـ backslash
+function indexOfUnescaped(line, needle, from) {
+	for (let i = from; i <= line.length - needle.length; i++) {
+		if (line.charAt(i) === '\\') {
+			i++;
+			continue;
+		}
+		if (line.startsWith(needle, i)) {
+			return i;
+		}
+	}
+	return -1;
+}
+
 // أسطر جوه نص ثلاثي: مش كود، فما ينفعش أي فحص سطري يحكم عليها
 function multilineStringLines(lines) {
 	const inside = new Set();
@@ -3337,7 +3358,7 @@ function multilineStringLines(lines) {
 		const line = lines[i];
 		if (quote) {
 			inside.add(i);
-			if (line.indexOf(quote) !== -1) {
+			if (indexOfUnescaped(line, quote, 0) !== -1) {
 				quote = null;
 			}
 			continue;
@@ -3350,7 +3371,7 @@ function multilineStringLines(lines) {
 			}
 			const triple = line.slice(j, j + 3);
 			if (triple === '"""' || triple === "'''") {
-				const rest = line.indexOf(triple, j + 3);
+				const rest = indexOfUnescaped(line, triple, j + 3);
 				if (rest === -1) {
 					quote = triple;
 					inside.add(i);
@@ -3434,14 +3455,10 @@ function typeDiagnostics(lines, code) {
 			if (i === stringLine) {
 				continue;
 			}
-			const pattern = new RegExp('(^|[^\\u0600-\\u06FFa-zA-Z0-9_.])' + name + '\\s*([-\/%])(?![=\\d])', 'g');
+			const pattern = new RegExp('(^|[^\\u0600-\\u06FFa-zA-Z0-9_.])' + name + '\\s*([-\/%])(?!=)', 'g');
 			let hit;
 			while ((hit = pattern.exec(masked)) !== null) {
 				const op = hit[2];
-				// سطر التعيين نفسه بيتخطى، وكمان الإسناد المركب مثل س -= 1
-				if (/^\s*[\u0600-\u06FFa-zA-Z0-9_]+\s*=/.test(masked) && masked.indexOf('=') > hit.index) {
-					continue;
-				}
 				const at = hit.index + hit[1].length;
 				diagnostics.push(
 					diagnosticAt(i, at, at + name.length + 1, `"${name}" نص حسب تعريفه في السطر ${stringLine + 1}، و${STRING_BLOCKED_OPS[op]} على النص غير مسموح في ألف`, 'string-type')
@@ -3475,6 +3492,11 @@ function bracketDiagnostics(lines) {
 		let j = 0;
 		while (j < line.length) {
 			if (quote) {
+				// """ أو \'\'\' مهرّبة جوه النص مش بتقفله
+				if (line.charAt(j) === '\\') {
+					j += 2;
+					continue;
+				}
 				if (line.slice(j, j + 3) === quote) {
 					quote = null;
 					j += 3;
@@ -4072,10 +4094,18 @@ function sendRunInput(text) {
 	}
 }
 
+let lastInputWasCR = false;
+
 function handleRunInput(data) {
 	const text = String(data);
 	for (let i = 0; i < text.length; i++) {
 		const ch = text.charAt(i);
+		// \r و \n ممكن ييجوا في استدعاءين: \n اللي بعد \r مباشرة مش سطر جديد
+		if (ch === '\n' && lastInputWasCR) {
+			lastInputWasCR = false;
+			continue;
+		}
+		lastInputWasCR = ch === '\r';
 		if (ch === '\u0003') {
 			stopRun();
 			return;

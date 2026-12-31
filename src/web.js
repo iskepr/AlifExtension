@@ -2451,7 +2451,31 @@ function splitParameters(text) {
 	const parts = [];
 	let depth = 0;
 	let current = '';
-	for (const ch of text) {
+	let quote = null;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text.charAt(i);
+		// اللي جوه نص مش معاملات: فاصلة أو قوس جوه نص ما بيقسموش
+		if (quote) {
+			if (ch === '\\' && i + 1 < text.length) {
+				current += ch + text.charAt(++i);
+				continue;
+			}
+			if (text.slice(i, i + quote.length) === quote) {
+				current += quote;
+				i += quote.length - 1;
+				quote = null;
+				continue;
+			}
+			current += ch;
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			const triple = text.slice(i, i + 3);
+			quote = triple === '"""' || triple === "'''" ? triple : ch;
+			current += quote;
+			i += quote.length - 1;
+			continue;
+		}
 		if (ch === '(' || ch === '[' || ch === '{') {
 			depth++;
 		} else if (ch === ')' || ch === ']' || ch === '}') {
@@ -2471,10 +2495,29 @@ function splitParameters(text) {
 // اللي جوه الأقواس بداية من openIndex، أو null لو القوس مش مقفول على نفس السطر
 function argumentsInside(line, openIndex) {
 	let depth = 0;
+	let quote = null;
 	for (let i = openIndex; i < line.length; i++) {
-		if (line[i] === '(') {
+		const ch = line.charAt(i);
+		if (quote) {
+			if (ch === '\\') {
+				i++;
+				continue;
+			}
+			if (line.slice(i, i + quote.length) === quote) {
+				i += quote.length - 1;
+				quote = null;
+			}
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			const triple = line.slice(i, i + 3);
+			quote = triple === '"""' || triple === "'''" ? triple : ch;
+			i += quote.length - 1;
+			continue;
+		}
+		if (ch === '(') {
 			depth++;
-		} else if (line[i] === ')') {
+		} else if (ch === ')') {
 			depth--;
 			if (depth === 0) {
 				return line.slice(openIndex + 1, i);
@@ -2673,10 +2716,11 @@ function signatureOf(params) {
 			continue;
 		}
 		if (param.slice(0, 2) === '**') {
-			return { min: 0, max: Infinity, receiver: receiver };
+			return { min: positional - optional, max: Infinity, receiver: receiver };
 		}
 		if (param.charAt(0) === '*') {
-			return { min: index === 0 ? 0 : 0, max: Infinity, receiver: receiver };
+			// المعامل المتغير بيسقّط الحد الأقصى بس؛ المطلوب اللي قبله يفضل مطلوب
+			return { min: positional - optional, max: Infinity, receiver: receiver };
 		}
 		if (index === 0 && param === 'هذا') {
 			receiver = true;
@@ -3344,10 +3388,13 @@ const ECHO_LINE = /^\s*-{3,}\s*$/;
 let runTerminal = null;
 let runPty = null;
 let runInput = '';
+let closingRunTerminal = false;
+let runTerminalWatcher = null;
 
 function writeRun(text) {
 	if (runPty) {
-		runPty.write(String(text));
+		// طرفية VS Code محتاجة \r\n: السطر اللي بيجي بـ\n لوحده بينزل سطر مع كل سطر
+		runPty.write(String(text).replace(/\r?\n/g, '\r\n'));
 	}
 }
 
@@ -3378,6 +3425,25 @@ function disposeRunTerminal() {
 	}
 }
 
+// المستخدم قفل الطرفية (أو الإضافة اتخلصت منها) أثناء التشغيل: لازم نقفل الاتصال
+// وننضّف حالة «شغال»، وإلا البرنامج بيفضل شغال على السيرفر والواجهة تحجب التشغيل الجاي
+function handleRunTerminalClosed() {
+	if (closingRunTerminal) {
+		return;
+	}
+	closingRunTerminal = true;
+	try {
+		disposeRunTerminal();
+		if (playgroundBusy) {
+			runGeneration += 1;
+			closePlayground();
+			setRunning(false);
+		}
+	} finally {
+		closingRunTerminal = false;
+	}
+}
+
 function openRunTerminal() {
 	if (runTerminal || !vscode.window.createTerminal) {
 		return;
@@ -3388,11 +3454,18 @@ function openRunTerminal() {
 		onDidWrite: writeEmitter.event,
 		onDidClose: closeEmitter.event,
 		open: () => {},
-		close: () => disposeRunTerminal(),
+		close: () => handleRunTerminalClosed(),
 		handleInput: (data) => handleRunInput(data)
 	};
 	runPty = { write: (text) => writeEmitter.fire(String(text)) };
 	runTerminal = vscode.window.createTerminal({ name: 'الف', pty: pty });
+	if (!runTerminalWatcher && vscode.window.onDidCloseTerminal) {
+		runTerminalWatcher = vscode.window.onDidCloseTerminal((closed) => {
+			if (closed && closed === runTerminal) {
+				handleRunTerminalClosed();
+			}
+		});
+	}
 	if (runTerminal.show) {
 		runTerminal.show();
 	}
@@ -3413,6 +3486,10 @@ function handleRunInput(data) {
 			return;
 		}
 		if (ch === '\r' || ch === '\n') {
+			// لصق سطر من ويندوز بييجي \r\n، ولو اعتبرناهم اتنين هيتبعت سطر فاضي ورا كل سطر
+			if (ch === '\r' && text.charAt(i + 1) === '\n') {
+				i += 1;
+			}
 			writeRun('\r\n');
 			sendRunInput(runInput);
 			runInput = '';

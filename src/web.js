@@ -65,7 +65,7 @@ const DOCS = {
 	نص: "دالة لتحويل أي قيمة إلى نص.\n\nمثال:\n\nاطبع(نص(123))",
 	طول: "ترجع عدد عناصر النص أو المصفوفة.\n\nمثال:\n\nاطبع(طول('الف'))",
 	مدى: "تُنشئ مدى من الأرقام يُستخدم في الحلقات.\n\nمثال:\n\nلاجل ب في مدى(0, 10)",
-	نهاية: "تُستخدم لإغلاق بلوك صراحةً عند الحاجة.",
+	نهاية: "تُستخدم لإغلاق كتلة صراحةً عند الحاجة.",
 	حاول: "تُستخدم لتجربة شفرة قد يحدث فيها خطأ.\n\nمثال:\n\nحاول\n\n    اطبع(1)\n\nخلل\n\n    اطبع('حصل خطأ')",
 	خلل: "تُنفذ لو حصل خطأ داخل 'حاول'.",
 	".اضف":
@@ -2505,7 +2505,7 @@ function mixedIndentDiagnostics(lines) {
 		}
 		const lead = lines[i].slice(0, indentOf(lines[i]));
 		if (lead.includes(' ') && lead.includes('\t')) {
-			diagnostics.push(diagnosticAt(i, 0, lead.length, 'التزحزح يجمع مسافات وتابات معًا، وهذا يُشوّش بلوكات الكود', 'mixed-indentation'));
+			diagnostics.push(diagnosticAt(i, 0, lead.length, 'التزحزح يجمع مسافات ومحارف جدولة معًا، وهذا يُشوّش كتل الشفرة', 'mixed-indentation'));
 		}
 	}
 	return diagnostics;
@@ -2559,7 +2559,7 @@ function duplicateDefinitionDiagnostics(lines, code) {
 			seen.set(key, i);
 			continue;
 		}
-		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${match[1]}" معرّف من قبل في النطاق نفسه (السطر ${first + 1})`, 'duplicate-definition'));
+		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${match[1]}" سبق تعريفه في النطاق نفسه (السطر ${first + 1})`, 'duplicate-definition'));
 	}
 	return diagnostics;
 }
@@ -2647,7 +2647,7 @@ function computeDiagnostics(document) {
 			diagnostics.push(
 				makeDiagnostic(
 					new vscode.Range(next, 0, next, nextLine.length),
-					`السطر التالي لـ"${trimmed.split(/[\s(]/)[0]}" يجب أن يكون متزحزحًا داخل البلوك`,
+					`السطر التالي لـ"${trimmed.split(/[\s(]/)[0]}" يجب أن يكون متزحزحًا داخل الكتلة`,
 					vscode.DiagnosticSeverity.Warning,
 					'block-indent'
 				)
@@ -2932,8 +2932,8 @@ function registerRunCommand() {
 		if (!isWorkspaceTrusted()) {
 			vscode.window.showWarningMessage(
 				hasWorkspaceTrustApi()
-					? 'الإضافة لا تشغّل الكود في مجلد غير موثوق. وثّق المجلد (Trust) أولًا ثم شغّل.'
-					: 'هذه النسخة من VS Code لا تحتوي على توثيق المجلدات (Workspace Trust، منذ الإصدار 1.56). حدّث VS Code أولًا لتتمكن من تشغيل الملف.'
+					? 'الإضافة لا تشغّل الكود في مساحة عمل غير موثوقة. وثّق مساحة العمل (Trust) أولًا ثم شغّل.'
+					: 'هذه النسخة من VS Code لا تحتوي على توثيق مساحة العمل (Workspace Trust، منذ الإصدار 1.56). حدّث VS Code أولًا لتتمكن من تشغيل الملف.'
 			);
 			return;
 		}

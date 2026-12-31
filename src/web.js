@@ -3035,7 +3035,6 @@ function findInterpreter() {
 const PLAYGROUND_URL = 'wss://alif-playground.onrender.com';
 const PLAYGROUND_TRIES = 4;
 const PLAYGROUND_RETRY_MS = 3000;
-const INPUT_GUARD = 'ادخل';
 
 let playgroundSocket = null;
 // المقبس اللي لسه بيتصل: الإلغاء لازم يقفله هو كمان مش بس يمنع المحاولة الجاية
@@ -3046,25 +3045,97 @@ let playgroundBusy = false;
 let playgroundRuns = 0;
 let runGeneration = 0;
 
-// اللوحة: مخرج البرنامج بس، من غير فواصل ولا هيدر. لوحة عادية مش تيرمنال،
-// لأن تيرمنال VS Code بيرسم العربي بالترتيب المنطقي من غير bidi فيطلع مقلوب.
 const ERROR_MARK = '\u2716 ';
 const ECHO_LINE = /^\s*-{3,}\s*$/;
 
-let outputChannel = null;
+// التشغيل في المتصفح في طرفية حقيقية: بتقبل الإدخال وبها Ctrl+C
+let runTerminal = null;
+let runPty = null;
+let runInput = '';
 
-function playgroundChannel() {
-	if (!outputChannel) {
-		outputChannel = vscode.window.createOutputChannel('الف');
+function writeRun(text) {
+	if (runPty) {
+		runPty.write(String(text));
 	}
+}
+
+function runOutput() {
 	return {
-		append: (text) => outputChannel.append(String(text)),
-		appendLine: (text) => outputChannel.appendLine(String(text)),
-		error: (text) => outputChannel.appendLine(ERROR_MARK + String(text)),
-		clear: () => outputChannel.clear(),
-		show: () => outputChannel.show(true),
-		dispose: () => outputChannel.dispose()
+		append: (text) => writeRun(text),
+		appendLine: (text) => writeRun(String(text) + '\r\n'),
+		error: (text) => writeRun(ERROR_MARK + String(text) + '\r\n'),
+		clear: () => {},
+		show: () => {
+			if (runTerminal && runTerminal.show) {
+				runTerminal.show();
+			}
+		},
+		dispose: () => disposeRunTerminal()
 	};
+}
+
+function disposeRunTerminal() {
+	runInput = '';
+	runPty = null;
+	if (runTerminal) {
+		const terminal = runTerminal;
+		runTerminal = null;
+		if (terminal.dispose) {
+			terminal.dispose();
+		}
+	}
+}
+
+function openRunTerminal() {
+	if (runTerminal || !vscode.window.createTerminal) {
+		return;
+	}
+	const writeEmitter = new vscode.EventEmitter();
+	const closeEmitter = new vscode.EventEmitter();
+	const pty = {
+		onDidWrite: writeEmitter.event,
+		onDidClose: closeEmitter.event,
+		open: () => {},
+		close: () => disposeRunTerminal(),
+		handleInput: (data) => handleRunInput(data)
+	};
+	runPty = { write: (text) => writeEmitter.fire(String(text)) };
+	runTerminal = vscode.window.createTerminal({ name: 'الف', pty: pty });
+	if (runTerminal.show) {
+		runTerminal.show();
+	}
+}
+
+function sendRunInput(text) {
+	if (playgroundSocket && playgroundSocket.readyState === 1) {
+		playgroundSocket.send(JSON.stringify({ type: 'input', text: text }));
+	}
+}
+
+function handleRunInput(data) {
+	const text = String(data);
+	for (let i = 0; i < text.length; i++) {
+		const ch = text.charAt(i);
+		if (ch === '\u0003') {
+			stopRun();
+			return;
+		}
+		if (ch === '\r' || ch === '\n') {
+			writeRun('\r\n');
+			sendRunInput(runInput);
+			runInput = '';
+			continue;
+		}
+		if (ch === '\u007f' || ch === '\b') {
+			if (runInput) {
+				runInput = runInput.slice(0, -1);
+				writeRun('\b \b');
+			}
+			continue;
+		}
+		runInput += ch;
+		writeRun(ch);
+	}
 }
 
 // السيرفر على خطة مجانية وبيصحى بعد سكون، فأول اتصال بياخد وقت: بنستنى ونعيد بدل ما نفشل فورًا
@@ -3129,9 +3200,31 @@ function connectPlayground(output) {
 	});
 }
 
+let stopItem = null;
+
+// زر إيقاف ظاهر طول ما في برنامج شغال، عشان ما يبقاش المستخدم محجوز بلا زر
+function renderStopControl() {
+	if (!vscode.window.createStatusBarItem) {
+		return;
+	}
+	if (!stopItem) {
+		const alignment = vscode.StatusBarAlignment ? vscode.StatusBarAlignment.Left : 1;
+		stopItem = vscode.window.createStatusBarItem(alignment, 99);
+		stopItem.text = '$(debug-stop) إيقاف';
+		stopItem.tooltip = 'إيقاف البرنامج الجاري';
+		stopItem.command = 'alif.stopRun';
+	}
+	if (playgroundBusy) {
+		stopItem.show();
+	} else {
+		stopItem.hide();
+	}
+}
+
 function setRunning(running) {
 	playgroundBusy = running;
 	vscode.commands.executeCommand('setContext', 'alif.running', running);
+	renderStopControl();
 }
 
 function closePlayground() {
@@ -3180,13 +3273,17 @@ function stopRun() {
 		vscode.window.showInformationMessage('أُغلقت طرفية التشغيل، وتوقف المفسّر.');
 		return;
 	}
-	const output = playgroundChannel();
+	const output = runOutput();
 	if (!playgroundBusy) {
-		vscode.window.showInformationMessage('لا يوجد برنامج قيد التشغيل الآن.');
+		// حالة عالقة: ننضّفها بدل ما نحجب التشغيل لحد ما المستخدم يعيد تحميل المحرر
+		closePlayground();
+		disposeRunTerminal();
+		setRunning(false);
+		vscode.window.showInformationMessage('لا يوجد برنامج قيد التشغيل الآن. نُظّفت حالة التشغيل العالقة.');
 		return;
 	}
 	runGeneration += 1;
-	finishRun(output, 'انقطع الاتصال. يستمر البرنامج على السيرفر حتى ينتهي، ولا يوجد أمر إيقاف في بروتوكول التشغيل.');
+	finishRun(output, 'أُوقف البرنامج، وأُغلق الاتصال بالسيرفر.');
 }
 
 function markErrorLine(editor, text) {
@@ -3212,16 +3309,6 @@ function markErrorLine(editor, text) {
 	editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
 }
 
-function askForInput() {
-	vscode.window
-		.showInputBox({ prompt: 'البرنامج بانتظار إدخال', placeHolder: 'اكتب سطرًا واحدًا' })
-		.then((value) => {
-			if (playgroundSocket && playgroundSocket.readyState === 1) {
-				playgroundSocket.send(JSON.stringify({ type: 'input', text: value == null ? '' : value }));
-			}
-		});
-}
-
 // السيرفر بيبعت سطر صدى فيه اسم الملف والتوقيت، وبنشيله عشان اللوحة تفضل مخرج البرنامج بس
 function stripEcho(text) {
 	if (!text) {
@@ -3232,7 +3319,7 @@ function stripEcho(text) {
 	return lines.filter((line) => !ECHO_LINE.test(line.replace(/\r?\n$/, ''))).join('');
 }
 
-function handleFrame(raw, editor, output, source) {
+function handleFrame(raw, editor, output) {
 	let frame;
 	try {
 		frame = JSON.parse(raw);
@@ -3245,10 +3332,6 @@ function handleFrame(raw, editor, output, source) {
 		const clean = stripEcho(text);
 		if (clean) {
 			output.append(clean);
-		}
-		// ادخل() بييجي كإطار output من غير سطر جديد، وبنستنى رد المستخدم
-		if (source.indexOf(INPUT_GUARD) !== -1 && text && !/\n$/.test(text)) {
-			askForInput();
 		}
 		return;
 	}
@@ -3264,13 +3347,14 @@ function handleFrame(raw, editor, output, source) {
 }
 
 async function runInBrowser(editor) {
-	const output = playgroundChannel();
-	output.show(true);
 	if (playgroundBusy) {
-		output.appendLine('هناك برنامج قيد التشغيل بالفعل. اضغط إيقاف أولًا.');
+		vscode.window.showInformationMessage('هناك برنامج قيد التشغيل بالفعل. اضغط «إيقاف» في شريط الحالة أو Ctrl+C في الطرفية.');
 		return;
 	}
-	output.clear();
+	disposeRunTerminal();
+	openRunTerminal();
+	const output = runOutput();
+	output.show();
 	setRunning(true);
 	playgroundRuns += 1;
 	const generation = ++runGeneration;
@@ -3297,7 +3381,7 @@ async function runInBrowser(editor) {
 	}
 	const socket = playgroundSocket;
 	const source = editor.document.getText();
-	socket.onmessage = (event) => handleFrame(event.data, editor, output, source);
+	socket.onmessage = (event) => handleFrame(event.data, editor, output);
 	socket.onclose = () => {
 		playgroundSocket = null;
 		if (playgroundBusy) {

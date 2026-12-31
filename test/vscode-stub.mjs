@@ -147,9 +147,13 @@ export function createVscode() {
 				};
 				return panel;
 			},
-			createTerminal: () => {
+			createTerminal: (options) => {
+				const pty = options && options.pty ? options.pty : null;
+				if (pty && pty.open) pty.open();
 				const terminal = {
-					name: 'alif',
+					name: (options && options.name) || 'alif',
+					pty,
+					written: [],
 					sent: [],
 					sendText: (text) => terminal.sent.push(text),
 					show: () => {},
@@ -162,6 +166,7 @@ export function createVscode() {
 					},
 					exitStatus: undefined,
 				};
+				if (pty && pty.onDidWrite) pty.onDidWrite((text) => terminal.written.push(text));
 				log.terminals.push(terminal);
 				api.window.terminals.push(terminal);
 				return terminal;
@@ -464,10 +469,21 @@ export function createVscode() {
 
 		EventEmitter: class EventEmitter {
 			constructor() {
-				this.event = () => disposable();
+				this.listeners = [];
+				this.event = (listener) => {
+					this.listeners.push(listener);
+					return disposable(() => {
+						const index = this.listeners.indexOf(listener);
+						if (index !== -1) this.listeners.splice(index, 1);
+					});
+				};
 			}
-			fire() {}
-			dispose() {}
+			fire(value) {
+				for (const listener of this.listeners.slice()) listener(value);
+			}
+			dispose() {
+				this.listeners.length = 0;
+			}
 		},
 
 		CompletionItem: class CompletionItem {

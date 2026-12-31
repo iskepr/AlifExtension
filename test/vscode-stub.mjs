@@ -147,9 +147,13 @@ export function createVscode() {
 				};
 				return panel;
 			},
-			createTerminal: () => {
+			createTerminal: (options) => {
+				const pty = options && options.pty ? options.pty : null;
+				if (pty && pty.open) pty.open();
 				const terminal = {
-					name: 'alif',
+					name: (options && options.name) || 'alif',
+					pty,
+					written: [],
 					sent: [],
 					sendText: (text) => terminal.sent.push(text),
 					show: () => {},
@@ -159,16 +163,23 @@ export function createVscode() {
 						if (index !== -1) {
 							api.window.terminals.splice(index, 1);
 						}
+						// زي VS Code: قفل الطرفية بينادي close بتاع الـpty وبعدها بيبلّغ المستمعين
+						if (pty && pty.close) pty.close();
+						if (log.handlers.onDidCloseTerminal) log.handlers.onDidCloseTerminal(terminal);
 					},
 					exitStatus: undefined,
 				};
+				if (pty && pty.onDidWrite) pty.onDidWrite((text) => terminal.written.push(text));
 				log.terminals.push(terminal);
 				api.window.terminals.push(terminal);
 				return terminal;
 			},
 			onDidChangeVisibleTextEditors: () => record(log.listeners, 'onDidChangeVisibleTextEditors'),
 			onDidChangeActiveTextEditor: () => record(log.listeners, 'onDidChangeActiveTextEditor'),
-			onDidCloseTerminal: () => record(log.listeners, 'onDidCloseTerminal'),
+			onDidCloseTerminal: (callback) => {
+				log.handlers.onDidCloseTerminal = callback;
+				return disposable();
+			},
 			withProgress: (_options, task) =>
 				task({ report: () => {} }, { isCancellationRequested: false, onCancellationRequested: () => disposable() }),
 			registerWebviewPanelSerializer: () => record(log.providers, { kind: 'webviewSerializer' }),
@@ -464,10 +475,21 @@ export function createVscode() {
 
 		EventEmitter: class EventEmitter {
 			constructor() {
-				this.event = () => disposable();
+				this.listeners = [];
+				this.event = (listener) => {
+					this.listeners.push(listener);
+					return disposable(() => {
+						const index = this.listeners.indexOf(listener);
+						if (index !== -1) this.listeners.splice(index, 1);
+					});
+				};
 			}
-			fire() {}
-			dispose() {}
+			fire(value) {
+				for (const listener of this.listeners.slice()) listener(value);
+			}
+			dispose() {
+				this.listeners.length = 0;
+			}
 		},
 
 		CompletionItem: class CompletionItem {

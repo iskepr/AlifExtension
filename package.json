@@ -3,7 +3,7 @@
   "displayName": "ألف: لغة البرمجة العربية",
   "description": "دعم لغة ألف في VS Code: تلوين الشفرة، وشرح الكلمات عند المرور، وإكمال تلقائي، ومساعدة التوقيع، وتنسيق، وتشخيصات، ومقاطع كود، وثيم ليلي، وأيقونات ملفات، ومعاينة من اليمين لليسار.",
   "publisher": "skepr",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "license": "MIT",
   "icon": "imgs/icon.png",
   "homepage": "https://aliflang.org",
@@ -18,7 +18,7 @@
   "main": "./src/web.js",
   "browser": "./src/web.js",
   "engines": {
-    "vscode": "^1.14.0"
+    "vscode": "^1.40.0"
   },
   "categories": [
     "Programming Languages",
@@ -39,7 +39,7 @@
     "virtualWorkspaces": true,
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "كل حاجة بتشتغل ما عدا تشغيل الكود في مجلد مش موثوق: أمر \"تشغيل الملف\" بيقف لحد ما توثّق المجلد."
+      "description": "كل شيء يعمل ما عدا تشغيل الكود في مساحة عمل غير موثوقة: أمر \"تشغيل الملف\" يتوقف حتى توثّق مساحة العمل."
     }
   },
   "activationEvents": [
@@ -103,6 +103,12 @@
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "alif.stopRun",
+          "when": "alif.running"
+        }
+      ],
       "editor/title/run": [
         {
           "command": "alif.runCode",
@@ -165,12 +171,6 @@
         "path": "./src/syntaxes/alif.tmLanguage.json"
       }
     ],
-    "snippets": [
-      {
-        "language": "alif",
-        "path": "./src/snippets/alif.json"
-      }
-    ],
     "configuration": {
       "title": "Alif",
       "properties": {
@@ -178,12 +178,12 @@
           "type": "string",
           "default": "alif",
           "scope": "machine-overridable",
-          "markdownDescription": "مسار مفسّر الف. الافتراضي `alif` يعني إنه موجود في `PATH`. بيتستخدم في أمر \"تشغيل الملف\" على الديسكتوب بس."
+          "markdownDescription": "مسار مفسّر الف. القيمة الافتراضية `alif` تعني أنه موجود في `PATH`. يُستخدم في أمر \"تشغيل الملف\" على سطح المكتب فقط."
         },
         "alif.inlayHints.parameterNames": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "يعرض اسم المعامل جنب القيمة في نداء الدوال المعرّفة في نفس الملف، عشان تعرف كل قيمة رايحة فين من غير ما ترجع للتعريف. اقفله لو التلميحات بتبهدل الكود."
+          "markdownDescription": "يعرض اسم المعامل بجوار القيمة في نداء الدوال المعرّفة في الملف نفسه، لتعرف موضع كل قيمة دون الرجوع إلى التعريف. أوقفه إذا كانت التلميحات تُشوّش الكود."
         }
       }
     },

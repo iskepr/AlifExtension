@@ -48,7 +48,7 @@ const DOCS = {
 	اواذا:
 		"أداة تُستخدم بعد 'اذا' لإضافة شرط جديد يُنفذ في حال لم يتحقق الشرط الأول.\n\nمثال:\n\nاذا س < ص\n\n    اطبع('س أصغر من ص')\n\nاواذا س = ص\n\n    اطبع('س تساوي ص')",
 	والا: "أداة تُستخدم مع 'اذا' و 'اواذا' لتنفيذ شفرة معين في حال لم تتحقق أي من الشروط السابقة.\n\nمثال:\n\nاذا س < ص\n\n    اطبع('س أصغر من ص')\n\nوالا\n\n    اطبع('س أكبر من أو يساوي ص')",
-	لاجل: "حلقة تكرارية تُستخدم لتنفيذ الشفرة عدة مرات بناءً على نطاق محدد.\n\nمثال:\n\nلاجل ب في مدى(10)\n\n    اطبع(ب)\n\nتتكرر الحلقة من 0 إلى 9 يعني 10 مرات، وتطبع قيمة ب في كل تكرار.",
+	لاجل: "حلقة تكرارية تُستخدم لتنفيذ الشفرة عدة مرات بناءً على نطاق محدد.\n\nمثال:\n\nلاجل ب في مدى(10)\n\n    اطبع(ب)\n\nتتكرر الحلقة من 0 إلى 9، أي 10 مرات، وتطبع قيمة ب في كل تكرار.",
 	لكل: "حلقة تكرارية تُنفذ الشفرة عدة مرات بناءً على نطاق محدد، وهي الكلمة الحالية بدلًا من 'لاجل'.\n\nمثال:\n\nلكل ب في مدى(10)\n\n    اطبع(ب)",
 	ارجع: "دالة تُستخدم داخل الدوال لإرجاع قيمة معينة عند استدعاء الدالة.",
 	استمر:
@@ -65,9 +65,9 @@ const DOCS = {
 	نص: "دالة لتحويل أي قيمة إلى نص.\n\nمثال:\n\nاطبع(نص(123))",
 	طول: "ترجع عدد عناصر النص أو المصفوفة.\n\nمثال:\n\nاطبع(طول('الف'))",
 	مدى: "تُنشئ مدى من الأرقام يُستخدم في الحلقات.\n\nمثال:\n\nلاجل ب في مدى(0, 10)",
-	نهاية: "تُستخدم لإغلاق بلوك صراحةً عند الحاجة.",
-	حاول: "تُستخدم لتجربة شفرة قد يحدث فيها خطأ.\n\nمثال:\n\nحاول\n\n    اطبع(1)\n\nخلل\n\n    اطبع('حصل خطأ')",
-	خلل: "تُنفذ لو حصل خطأ داخل 'حاول'.",
+	نهاية: "تُستخدم لإغلاق كتلة صراحةً عند الحاجة.",
+	حاول: "تُستخدم لتجربة شفرة قد يحدث فيها خطأ.\n\nمثال:\n\nحاول\n\n    اطبع(1)\n\nخلل\n\n    اطبع('حدث خطأ')",
+	خلل: "تُنفّذ إذا حدث خطأ داخل 'حاول'.",
 	".اضف":
 		"يُستخدم لإضافة عنصر جديد إلى المصفوفة.\n\nمثال:\n\nمصفوفة = [4, 'سلام']\n\nمصفوفة.اضف(5)\n\nالنتيجة: [4, 'سلام', 5]",
 	".امسح":
@@ -243,7 +243,7 @@ function registerHoverProvider(context) {
 
 const SIGNATURES = {
 	اطبع: { label: 'اطبع(القيمة)', params: ['القيمة المطلوب طباعتها'] },
-	ادخل: { label: 'ادخل(الرسالة)', params: ['الرسالة اللي تظهر للمستخدم'] },
+	ادخل: { label: 'ادخل(الرسالة)', params: ['الرسالة التي تظهر للمستخدم'] },
 	مدى: { label: 'مدى(النهاية) أو مدى(البداية, النهاية)', params: ['البداية', 'النهاية'] },
 	نوع: { label: 'نوع(القيمة)', params: ['القيمة'] },
 	طول: { label: 'طول(القيمة)', params: ['النص أو المصفوفة'] },
@@ -390,7 +390,7 @@ function registerOnTypeFormatter() {
 function registerFormatCommand() {
 	return vscode.commands.registerCommand('alif.formatDocument', async () => {
 		if (!activeEditor()) {
-			vscode.window.showInformationMessage('افتح ملف الف الأول.');
+			vscode.window.showInformationMessage('افتح ملف الف أولًا.');
 			return;
 		}
 		await vscode.commands.executeCommand('editor.action.formatDocument');
@@ -432,11 +432,16 @@ function documentWords(document) {
 
 // ---------- الإكمال الأذكى ----------
 
-const LOCAL_SCORE = 900;
-const FILE_SCORE = 700;
-const KEYWORD_SCORE = 500;
-const WORD_SCORE = 400;
-const PROJECT_SCORE = 200;
+const LOCAL_SCORE = 1000;
+const FILE_SCORE = 950;
+const PROJECT_SCORE = 900;
+// الترتيب اللي طلبه المستخدم: رموزه أولًا، بعدين المقتطف اللي اسمه هو الكلمة المكتوبة،
+// بعدين كلمة اللغة، وأخيرًا الباقي التقريبي
+const SNIPPET_EXACT_SCORE = 800;
+const KEYWORD_SCORE = 700;
+const STDLIB_SCORE = 650;
+const SNIPPET_SCORE = 600;
+const WORD_SCORE = 500;
 // سقف مساهمة عدد الاستخدامات، عشان اسم مستخدم 500 مرة ما يغلبش الأقرب نطاقًا
 const USAGE_CAP = 90;
 
@@ -460,7 +465,6 @@ const STDLIB_NAMES = {
 	'حرف_صغير', 'كم', 'هل_ترميز_بدائي', 'هل_حرف_عدد', 'يبدا_ب', 'ينتهي_ب'
 	],
 };
-const STDLIB_SCORE = 600;
 
 // أول سطر من شرح الكلمة، للعمود اللي جنب الاقتراح
 function keywordSummary(keyword) {
@@ -541,6 +545,354 @@ function projectUsageOf(name) {
 	return Math.min(entry.references.length + entry.definitions.length, USAGE_CAP);
 }
 
+// مقتطفات ألف: كانت في src/snippets/alif.json، وانتقلت هنا عشان ترتيب الإكمال يبقى تحت سيطرتنا
+const SNIPPETS = {
+	"إنشاء دالة": {
+		"prefix": "دالة",
+		"body": [
+			"دالة ${1:اسم_الدالة}(${2}):",
+			"\t${3}"
+		],
+		"description": "إنشاء دالة جديدة حيث يمكنك تعريف اسم الدالة والمعاملات التي تحتاجها. تُستخدم الدالة لتنفيذ مجموعة من التعليمات بشكل متكرر بناءً على المعاملات التي تم تمريرها."
+	},
+	"اطبع شيئًا": {
+		"prefix": "اطبع",
+		"body": [
+			"اطبع(${1:\"السلام عليكم يا عالم\"})"
+		],
+		"description": "استخدام أمر الطباعة لعرض نص أو قيمة متغير أو رقم أو أي نوع آخر من البيانات على الشاشة. يمكن أن يساعد في عرض نتائج العمليات أو التحقق من القيم أثناء البرمجة."
+	},
+	"ادخل شيئًا": {
+		"prefix": "ادخل",
+		"body": [
+			"ادخل(${1:\"قم بإدخال نص:\"})"
+		],
+		"description": "استخدام أمر الإدخال لطلب قيمة من المستخدم. يمكن أن يكون نصًا أو رقمًا ويُستخدم لقراءة مدخلات المستخدم في البرنامج."
+	},
+	"حالة شرطية": {
+		"prefix": "اذا",
+		"body": [
+			"اذا ${1:الشرط}:",
+			"\t${2}"
+		],
+		"description": "إنشاء جملة شرطية لاختبار شرط معين. إذا تحقق الشرط، سيتم تنفيذ الشفرة الموجود داخل الجملة الشرطية. إذا لم يتحقق، يتم تجاهل الشفرة داخلها."
+	},
+	"حالة شرطية أخرى": {
+		"prefix": "اواذا",
+		"body": [
+			"اواذا ${1:الشرط}:",
+			"\t${2}"
+		],
+		"description": "إنشاء جملة شرطية لاختبار شرط معين بعد الشرط الأول. إذا تحقق الشرط، سيتم تنفيذ الشفرة الموجود داخل الجملة الشرطية. إذا لم يتحقق، يتم تجاهل الشفرة داخلها."
+	},
+	"والا": {
+		"prefix": "والا",
+		"body": [
+			"والا:",
+			"\t${1}"
+		],
+		"description": "إنشاء جملة شرطية لتنفيذ شفرة معين إذا لم يتحقق الشرط السابق. يمكن استخدامها لتنفيذ شفرة معين إذا لم يتحقق الشرط السابق."
+	},
+	"صح": {
+		"prefix": "صح",
+		"body": [
+			"صح"
+		],
+		"description": "يمثل القيمة الصحيحة في البرمجة. يُستخدم للإشارة إلى حالة تكون صحيحة أو شرط يتحقق."
+	},
+	"خطأ": {
+		"prefix": "خطأ",
+		"body": [
+			"خطأ"
+		],
+		"description": "يمثل القيمة غير الصحيحة في البرمجة. يُستخدم للإشارة إلى حالة تكون خاطئة أو شرط لا يتحقق."
+	},
+	"ثابت": {
+		"prefix": "ثابت",
+		"body": [
+			"ثابت"
+		],
+		"description": "يستخدم لتعريف القيم التي لا يمكن تغييرها بعد تعيينها. القيمة تبقى ثابتة طوال فترة تنفيذ البرنامج."
+	},
+	"توقف": {
+		"prefix": "توقف",
+		"body": [
+			"توقف"
+		],
+		"description": "إيقاف تنفيذ البرنامج في نقطة معينة. يمكن استخدامها لإيقاف تنفيذ البرنامج بشكل مؤقت أثناء التطوير للتحقق من القيم أو النتائج."
+	},
+	"استمر": {
+		"prefix": "استمر",
+		"body": [
+			"استمر"
+		],
+		"description": "تُستخدم لتخطي التكرار الحالي في الحلقات والتوجه للتكرار التالي."
+	},
+	"ليس": {
+		"prefix": "ليس",
+		"body": [
+			"ليس"
+		],
+		"description": "تُستخدم لعكس قيمة الشرط، بمعنى أن الشروط السلبية تتحقق إذا كانت القيم غير متساوية أو غير صحيحة."
+	},
+	"احذف": {
+		"prefix": "احذف",
+		"body": [
+			"احذف ${1:اسم_المتغير}"
+		],
+		"description": "حذف متغير معين من الذاكرة. يمكن استخدامها لتحرير الذاكرة بعد الانتهاء من استخدام المتغير."
+	},
+	"استورد": {
+		"prefix": "استورد",
+		"body": [
+			"استورد ${1:اسم_المكتبة}"
+		],
+		"description": "استيراد مكتبة أو ملف خارجي لاستخدامه في البرنامج. يمكن استخدامها لتوسيع قدرات البرنامج أو إضافة وظائف جديدة."
+	},
+	"تحويل لعدد صحيح": {
+		"prefix": "صحيح",
+		"body": [
+			"صحيح(${1:القيمة})"
+		],
+		"description": "تحويل قيمة معينة إلى عدد صحيح. يمكن استخدامها لتحويل القيم العشرية إلى أعداد صحيحة."
+	},
+	"تحويل لعدد عشري": {
+		"prefix": "عشري",
+		"body": [
+			"عشري(${1:القيمة})"
+		],
+		"description": "تحويل قيمة معينة إلى عدد عشري. يمكن استخدامها لتحويل القيم الصحيحة إلى أعداد عشرية."
+	},
+	"أضف عنصرًا إلى مصفوفة": {
+		"prefix": ".اضف",
+		"body": [
+			".اضف(${1:القيمة})"
+		],
+		"description": "إضافة عنصر جديد إلى مصفوفة. يمكن استخدامها لإضافة عنصر جديد إلى مصفوفة بناءً على موقعه."
+	},
+	"احذف عنصرًا من مصفوفة": {
+		"prefix": ".امسح",
+		"body": [
+			".امسح(${1:القيمة})"
+		],
+		"description": "حذف عنصر معين من مصفوفة. يمكن استخدامها لحذف عنصر معين من مصفوفة بناءً على موقعه."
+	},
+	"أدرج عنصرًا في مصفوفة": {
+		"prefix": ".ادرج",
+		"body": [
+			".ادرج(${1:القيمة})"
+		],
+		"description": "إدراج عنصر جديد في مصفوفة. يمكن استخدامها لإدراج عنصر جديد في مصفوفة بناءً على موقعه."
+	},
+	"حلقة تكرارية لاجل": {
+		"prefix": "لاجل",
+		"body": [
+			"لاجل ${1:المتغير} في مدى(${2:العدد}):",
+			"\t${3}"
+		],
+		"description": "إنشاء حلقة تكرار تعتمد على عدد معين من المرات. تستخدم لتكرار تنفيذ جزء من الشفرة عدة مرات بناءً على قيم معينة مثل عدد المرات أو عناصر في مجموعة معينة."
+	},
+	"حلقة تكرارية بينما": {
+		"prefix": "بينما",
+		"body": [
+			"بينما ${1:الشرط}:",
+			"\t${2}"
+		],
+		"description": "إنشاء حلقة تكرار تعمل طالما كان الشرط المحدد صحيحًا. تُستخدم عندما ترغب في تكرار الشفرة بناءً على شرط معين دون معرفة مسبقة بعدد التكرارات."
+	},
+	"مدى": {
+		"prefix": "مدى",
+		"body": [
+			"مدى(${1:البداية}, ${2:النهاية})"
+		],
+		"description": "إنشاء مدى من الأرقام بين قيمتين معينتين. يمكن استخدامها لإنشاء مدى من الأرقام بين قيمتين معينتين لاستخدامها في حلقات التكرار."
+	},
+	"صنف": {
+		"prefix": "صنف",
+		"body": [
+			"صنف ${1:اسم_الصنف}:",
+			"\t${2}"
+		],
+		"description": "يُستخدم لإنشاء كائنات وفق تصاميم محددة (البرمجة الكائنية)."
+	},
+	"عام": {
+		"prefix": "عام",
+		"body": [
+			"عام ${1:اسم_المتغير}"
+		],
+		"description": "تُستخدم لجعل المتغير عامًا داخل نطاق معين بحيث يمكن الوصول إليه من أي مكان داخل هذا النطاق."
+	},
+	"ارجع": {
+		"prefix": "ارجع",
+		"body": [
+			"ارجع ${1:القيمة}"
+		],
+		"description": "تُستخدم لإرجاع قيمة من دالة. يمكن أن تكون القيمة أي نوع من البيانات مثل نصوص، أرقام، أو حتى كائنات."
+	},
+	"و": {
+		"prefix": "و",
+		"body": [
+			"و"
+		],
+		"description": "تُستخدم لربط شرطين معًا بحيث يجب أن يكون كلا الشرطين صحيحين لتنفيذ الشفرة."
+	},
+	"او": {
+		"prefix": "او",
+		"body": [
+			"او"
+		],
+		"description": "تُستخدم لربط شرطين معًا بحيث يكفي أن يكون أحد الشرطين صحيحًا لتنفيذ الشفرة."
+	},
+	"استيراد متقدم": {
+		"prefix": "من",
+		"body": [
+			"من ${1:اسم_المكتبة} استورد ${2:اسم_العنصر}"
+		],
+		"description": "استيراد عنصر معين من مكتبة أو ملف خارجي."
+	},
+	"الوقت": {
+		"prefix": "الوقت",
+		"body": [
+			"استورد الوقت",
+			"",
+			"الوقت.${1:الوظيفة}()"
+		],
+		"description": "مكتبة مضمنة توفر وظائف متعلقة بالوقت مثل الحصول على الوقت الحالي أو إيقاف التنفيذ لفترة زمنية محددة."
+	},
+	"غفوة": {
+		"prefix": "غفوة",
+		"body": [
+			"استورد الوقت",
+			"",
+			"الوقت.غفوة(${1:المدة})"
+		],
+		"description": "توقف تنفيذ البرنامج لفترة زمنية محددة. يمكن استخدامها لإيقاف التنفيذ لفترة معينة قبل الانتقال إلى الشفرة التالية."
+	},
+	"الرياضيات": {
+		"prefix": "الرياضيات",
+		"body": [
+			"استورد الرياضيات",
+			"الرياضيات.${1:الوظيفة}(${2:المعاملات})"
+		],
+		"description": "مكتبة مضمنة توفر وظائف رياضية مثل الجيب، التجيب، والظل."
+	},
+	"حاول وخلل": {
+		"prefix": "حاول",
+		"body": [
+			"حاول:",
+			"\t${1:اطبع(\"تم\")}",
+			"خلل:",
+			"\t${2:اطبع(\"حدث خطأ\")}"
+		],
+		"description": "كتلة تحاول تنفيذ شفرة، وإذا حدث خطأ يُنفّذ ما في «خلل»."
+	},
+	"نص منسق": {
+		"prefix": "م\"",
+		"body": [
+			"م\"${1:النص} {${2:القيمة}}\""
+		],
+		"description": "نص يتضمن قيمة متغير داخله، مثل f-string."
+	},
+	"مصفوفة": {
+		"prefix": "مصفوفة",
+		"body": [
+			"${1:مصفوفة} = [${2:1, 2, 3}]"
+		],
+		"description": "تعريف مصفوفة."
+	},
+	"قاموس": {
+		"prefix": "قاموس",
+		"body": [
+			"${1:س} = {'${2:مفتاح}': ${3:1}}"
+		],
+		"description": "تعريف كائن (قاموس) بمفتاح وقيمة."
+	},
+	"برنامج كامل": {
+		"prefix": "برنامج",
+		"body": [
+			"# ${1:برنامج}",
+			"",
+			"دالة main():",
+			"\t${2:اطبع(\"السلام عليكم\")}",
+			"",
+			"main()"
+		],
+		"description": "هيكل برنامج الف كامل بدالة main."
+	},
+	"حلقة على قائمة": {
+		"prefix": "لكل",
+		"body": [
+			"لاجل ${1:العنصر} في ${2:القائمة}:",
+			"\t${3}"
+		],
+		"description": "المرور على كل عنصر في قائمة أو مصفوفة، مع أخذ كل عنصر باسم يختاره المستخدم وتنفيذ الجسم لكل عنصر."
+	},
+	"حلقة بعداد": {
+		"prefix": "لكلمع",
+		"body": [
+			"لاجل ${1:ف} في مدى(طول(${2:القائمة})):",
+			"\t${2:القائمة}[${1:ف}]"
+		],
+		"description": "حلقة بعداد على قائمة عندما يلزم رقم الموضع نفسه، مثل تعديل العنصر أو المقارنة بين موضعين."
+	},
+	"دالة ترجع قيمة": {
+		"prefix": "دالةر",
+		"body": [
+			"دالة ${1:اسم_الدالة}(${2}):",
+			"\tارجع ${3:القيمة}"
+		],
+		"description": "دالة تعيد قيمة إلى موضع النداء، ويحتوي جسمها على سطر إرجاع واحد على الأقل."
+	},
+	"دالة بقيمة افتراضية": {
+		"prefix": "دالةب",
+		"body": [
+			"دالة ${1:اسم_الدالة}(${2:المعامل} = ${3:القيمة}):",
+			"\t${4}"
+		],
+		"description": "دالة بمعامل له قيمة افتراضية، فيمكن نداؤها بالمعامل أو دونه."
+	},
+	"شرط كامل": {
+		"prefix": "اذاكامل",
+		"body": [
+			"اذا ${1:الشرط}:",
+			"\t${2}",
+			"اواذا ${3:شرط_آخر}:",
+			"\t${4}",
+			"والا:",
+			"\t${5}"
+		],
+		"description": "شرط كامل بفروع: اذا، ثم اواذا للشرط التالي، ثم والا للحالة التي لا يتحقق فيها أي شرط."
+	},
+	"طول شيء": {
+		"prefix": "طول",
+		"body": [
+			"طول(${1:القيمة})"
+		],
+		"description": "يعيد عدد عناصر القائمة أو النص، ويفيد في الحلقات وفي التحقق من المدخلات."
+	},
+	"نوع شيء": {
+		"prefix": "نوع",
+		"body": [
+			"نوع(${1:القيمة})"
+		],
+		"description": "يعيد نوع القيمة، ويفيد في التحقق من المدخلات قبل استخدامها."
+	},
+	"قاموس فارغ": {
+		"prefix": "قاموسف",
+		"body": [
+			"${1:س} = {}"
+		],
+		"description": "قاموس فارغ يبدأ المستخدم بتعبئته بمفاتيح وقيم."
+	},
+	"اطبع نصًا منسقًا": {
+		"prefix": "اطبعم",
+		"body": [
+			"اطبع(م\"${1:النص} {${2:القيمة}}\")"
+		],
+		"description": "طباعة نص منسق يحتوي قيمة متغير بين الأقواس، بدل تجميع النص يدويًا."
+	}
+};
+
 function registerWordCompletion() {
 	return vscode.languages.registerCompletionItemProvider('alif', {
 		provideCompletionItems(document, position) {
@@ -548,6 +900,28 @@ function registerWordCompletion() {
 			ensureProjectIndex().catch(() => {});
 			const { words, variables } = documentWords(document);
 			const lines = document.getText().split(/\r?\n/);
+			const typedRange = position && document.getWordRangeAtPosition ? document.getWordRangeAtPosition(position, WORD_AT_POSITION) : null;
+			const typed = typedRange ? document.getText(typedRange) : '';
+			// لو المستخدم كتب النقطتين بنفسه، المقتطف اللي بيكمّل سطر بلوك لازم ياكلها
+			// بدل ما يطلع نقطتين ورا بعض. النقطتين ممكن تكون قبل المؤشر أو بعده
+			let colonIndex = -1;
+			if (position) {
+				const line = document.lineAt(position.line).text;
+				let candidate = -1;
+				if (line.charAt(position.character) === ':') {
+					candidate = position.character;
+				} else if (line.charAt(position.character - 1) === ':') {
+					candidate = position.character - 1;
+				}
+				// النقطتين دي بتاعة فاتحة كتلة بس: آخر حاجة في السطر، والسطر يبدأ بكلمة فاتحة.
+				// كده ما ناكلش مفتاح قاموس ولا حاجة جوه نص
+				if (candidate !== -1 && !/[^\s]/.test(line.slice(candidate + 1))) {
+					const beforeColon = line.slice(0, candidate).trim();
+					if (startsWithKeyword(beforeColon, BLOCK_OPENERS)) {
+						colonIndex = candidate;
+					}
+				}
+			}
 			const definitions = documentDefinitions(lines);
 			const scope = enclosingScope(lines, position ? position.line : 0);
 			const inScope = (name) =>
@@ -560,6 +934,8 @@ function registerWordCompletion() {
 				}
 				const kind = variables.has(word) ? vscode.CompletionItemKind.Variable : vscode.CompletionItemKind.Text;
 				const item = new vscode.CompletionItem(word, kind);
+				// التفصيل بيفرّق الاسم لو اتكرر في نفس القايمة من مصدر تاني
+				item.detail = inScope(word) ? 'معرّف في النطاق الحالي' : definitions.has(word) ? 'معرّف في الملف' : 'مستخدم في الملف';
 				const base = inScope(word) ? LOCAL_SCORE : definitions.has(word) ? FILE_SCORE : WORD_SCORE;
 				ranked.push({ item, score: base + projectUsageOf(word) });
 			}
@@ -572,6 +948,34 @@ function registerWordCompletion() {
 				item.documentation = new vscode.MarkdownString(DOCS[keyword]);
 				item.detail = keywordSummary(keyword);
 				ranked.push({ item, score: KEYWORD_SCORE + projectUsageOf(keyword) });
+			}
+			// المقتطفات: بقت من كود الإضافة نفسه، فالترتيب بينها وبين الكلمات تحت سيطرتنا
+			for (const name of Object.keys(SNIPPETS)) {
+				const snippet = SNIPPETS[name];
+				const body = Array.isArray(snippet.body) ? snippet.body.join('\n') : String(snippet.body);
+				const item = new vscode.CompletionItem(name, vscode.CompletionItemKind.Snippet);
+				item.insertText = new vscode.SnippetString(body);
+				item.detail = 'مقتطف: ' + snippet.prefix;
+				if (snippet.description) {
+					item.documentation = new vscode.MarkdownString(snippet.description);
+				}
+				// الاسم والبادئة الاتنين يفتحوا المقتطف، وإلا اللي بيكتب جزء من الاسم ما يشوفهوش
+				item.filterText = name + ' ' + snippet.prefix;
+				const firstLine = body.split('\n')[0].trim();
+				if (colonIndex !== -1 && firstLine.endsWith(':')) {
+					// بداية الاستبدال: بداية الكلمة لو معروفة، وإلا أول حرف مش مسافة قبل النقطتين
+					let start = typedRange ? typedRange.start.character : colonIndex;
+					if (!typedRange) {
+						const line = document.lineAt(position.line).text;
+						while (start > 0 && /[^\s]/.test(line.charAt(start - 1))) {
+							start--;
+						}
+					}
+					item.range = new vscode.Range(new vscode.Position(position.line, start), new vscode.Position(position.line, colonIndex + 1));
+				}
+				// المقتطف اللي اسمه هو الكلمة المكتوبة بالظبط بيجي قبل كلمة اللغة
+				const score = name === typed ? SNIPPET_EXACT_SCORE : SNIPPET_SCORE;
+				ranked.push({ item, score: score + projectUsageOf(name) });
 			}
 			// أسماء الدوال والأصناف من كل ملفات المشروع، من الفهرس المقلوب
 			const seen = new Set(words);
@@ -1881,7 +2285,7 @@ function unusedImportActions(document) {
 			continue;
 		}
 		const action = new vscode.CodeAction(
-			`شيل الاستيراد غير المستخدم: ${local}`,
+			`احذف الاستيراد غير المستخدم: ${local}`,
 			vscode.CodeActionKind.QuickFix
 		);
 		const first = entry.start ? entry.start.line : line;
@@ -2451,7 +2855,31 @@ function splitParameters(text) {
 	const parts = [];
 	let depth = 0;
 	let current = '';
-	for (const ch of text) {
+	let quote = null;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text.charAt(i);
+		// اللي جوه نص مش معاملات: فاصلة أو قوس جوه نص ما بيقسموش
+		if (quote) {
+			if (ch === '\\' && i + 1 < text.length) {
+				current += ch + text.charAt(++i);
+				continue;
+			}
+			if (text.slice(i, i + quote.length) === quote) {
+				current += quote;
+				i += quote.length - 1;
+				quote = null;
+				continue;
+			}
+			current += ch;
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			const triple = text.slice(i, i + 3);
+			quote = triple === '"""' || triple === "'''" ? triple : ch;
+			current += quote;
+			i += quote.length - 1;
+			continue;
+		}
 		if (ch === '(' || ch === '[' || ch === '{') {
 			depth++;
 		} else if (ch === ')' || ch === ']' || ch === '}') {
@@ -2471,10 +2899,29 @@ function splitParameters(text) {
 // اللي جوه الأقواس بداية من openIndex، أو null لو القوس مش مقفول على نفس السطر
 function argumentsInside(line, openIndex) {
 	let depth = 0;
+	let quote = null;
 	for (let i = openIndex; i < line.length; i++) {
-		if (line[i] === '(') {
+		const ch = line.charAt(i);
+		if (quote) {
+			if (ch === '\\') {
+				i++;
+				continue;
+			}
+			if (line.slice(i, i + quote.length) === quote) {
+				i += quote.length - 1;
+				quote = null;
+			}
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			const triple = line.slice(i, i + 3);
+			quote = triple === '"""' || triple === "'''" ? triple : ch;
+			i += quote.length - 1;
+			continue;
+		}
+		if (ch === '(') {
 			depth++;
-		} else if (line[i] === ')') {
+		} else if (ch === ')') {
 			depth--;
 			if (depth === 0) {
 				return line.slice(openIndex + 1, i);
@@ -2505,7 +2952,7 @@ function mixedIndentDiagnostics(lines) {
 		}
 		const lead = lines[i].slice(0, indentOf(lines[i]));
 		if (lead.includes(' ') && lead.includes('\t')) {
-			diagnostics.push(diagnosticAt(i, 0, lead.length, 'التزحزح فيه مسافات وتابات مع بعض، وده بيلخبط بلوكات الكود', 'mixed-indentation'));
+			diagnostics.push(diagnosticAt(i, 0, lead.length, 'التزحزح يجمع مسافات ومحارف جدولة معًا، وهذا يُشوّش كتل الشفرة', 'mixed-indentation'));
 		}
 	}
 	return diagnostics;
@@ -2535,11 +2982,11 @@ function unusedImportDiagnostics(text, lines, code) {
 	}
 	const diagnostics = [];
 	for (const [name, entry] of localOf) {
-		if (used.has(name)) {
+		if (used.has(name) || name === '*') {
 			continue;
 		}
 		const line = entry.at.line;
-		diagnostics.push(diagnosticAt(line, 0, (lines[line] || '').length, `الاستيراد "${name}" مش مستخدم في الملف`, 'unused-import'));
+		diagnostics.push(diagnosticAt(line, 0, (lines[line] || '').length, `الاستيراد "${name}" غير مستخدم في الملف`, 'unused-import'));
 	}
 	return diagnostics;
 }
@@ -2548,23 +2995,48 @@ function unusedImportDiagnostics(text, lines, code) {
 function duplicateDefinitionDiagnostics(lines, code) {
 	const diagnostics = [];
 	const seen = new Map();
+	// الصنف نطاق مستقل: دالة بنفس الاسم في صنفين مش تكرار
+	const classes = [];
 	for (let i = 0; i < code.length; i++) {
+		if (!lines[i].trim()) {
+			continue;
+		}
+		const indent = indentOf(lines[i]);
+		while (classes.length && indent <= classes[classes.length - 1].indent) {
+			classes.pop();
+		}
 		const match = /^(?:دالة|صنف)\s+([\u0600-\u06FFa-zA-Z0-9_]+)/.exec(leadingTrim(code[i]));
 		if (!match) {
 			continue;
 		}
-		const key = `${indentOf(lines[i])}:${match[1]}`;
+		if (leadingTrim(code[i]).slice(0, 4) === 'صنف ') {
+			classes.push({ indent: indent, name: match[1] });
+		}
+		// النطاق بيتحدد بالبلوك اللي جواه: نفس الاسم في فرعين مختلفين مش تكرار
+		let owner = classes.length ? classes[classes.length - 1].name + '/' : '';
+		for (let back = i - 1; back >= 0; back--) {
+			if (lines[back].trim() && indentOf(lines[back]) < indent) {
+				owner += back + ':';
+				break;
+			}
+		}
+		const key = `${owner}${indent}:${match[1]}`;
+		const signature = leadingTrim(code[i]).slice(match[1].length).trim();
 		const first = seen.get(key);
 		if (first === undefined) {
-			seen.set(key, i);
+			seen.set(key, { line: i, signature: signature, kind: match[0].slice(0, 4) });
 			continue;
 		}
-		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${match[1]}" متعرّف قبل كده في نفس النطاق (سطر ${first + 1})`, 'duplicate-definition'));
+		// إعادة الربط مسموحة في ألف: بنبلّغ بس عن دالتين بنفس الاسم ونفس المعاملات في نفس البلوك
+		if (first.kind !== 'دالة' || match[0].slice(0, 4) !== 'دالة' || first.signature !== signature) {
+			continue;
+		}
+		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${match[1]}" سبق تعريفه في النطاق نفسه (السطر ${first.line + 1})`, 'duplicate-definition'));
 	}
 	return diagnostics;
 }
 
-// نداء بعدد معاملات بره المدى اللي التعريف بيسمح بيه (المعامل اللي له قيمة افتراضية اختياري)
+// نداء بعدد معاملات بره المدى اللي التعريف بيسمح بيه، مع كل تعريفات الاسم مش الأول بس
 function argumentCountDiagnostics(lines, code) {
 	const functions = new Map();
 	for (let i = 0; i < code.length; i++) {
@@ -2578,8 +3050,11 @@ function argumentCountDiagnostics(lines, code) {
 			continue;
 		}
 		const params = splitParameters(inside);
-		const optional = params.filter((param) => param.includes('=')).length;
-		functions.set(match[1], { min: params.length - optional, max: params.length, line: i });
+		const signature = signatureOf(params);
+		if (!functions.has(match[1])) {
+			functions.set(match[1], []);
+		}
+		functions.get(match[1]).push({ min: signature.min, max: signature.max, line: i, receiver: signature.receiver });
 	}
 	const diagnostics = [];
 	if (!functions.size) {
@@ -2592,28 +3067,506 @@ function argumentCountDiagnostics(lines, code) {
 		const callPattern = /([\u0600-\u06FFa-zA-Z0-9_]+)\s*\(/g;
 		let found;
 		while ((found = callPattern.exec(code[i])) !== null) {
-			const definition = functions.get(found[1]);
-			if (!definition || definition.line === i) {
+			const definitions = functions.get(found[1]);
+			if (!definitions) {
 				continue;
 			}
-			const inside = argumentsInside(code[i], found.index + found[0].length - 1);
+			// القيم نفسها من السطر الأصلي: النصوص متقنّعة في code، فـ(\"س\") كانت بتتحسب صفر معامل
+			const inside = argumentsInside(lines[i], found.index + found[0].length - 1);
 			if (inside === null) {
 				continue;
 			}
-			const count = splitParameters(inside).length;
-			if (count >= definition.min && count <= definition.max) {
+			const args = splitParameters(inside);
+			// نداء بأسماء معاملات: الترتيب مش هو ترتيب التعريف، فما نحكمش
+			if (args.some((arg) => isNamedArgument(arg))) {
 				continue;
 			}
+			const member = found.index > 0 && lines[i].charAt(found.index - 1) === '.';
+			const count = inside.trim() ? args.length : 0;
+			const fits = definitions.some((definition) => {
+				if (definition.line === i) {
+					return true;
+				}
+				// نداء على كائن: المستلم ممكن يتحسب معامل أول (دالة صنف) وممكن لأ (دالة وحدة)
+				const withReceiver = count + 1;
+				const low = member ? count : count;
+				const high = member ? withReceiver : count;
+				return (low >= definition.min && low <= definition.max) || (high >= definition.min && high <= definition.max);
+			});
+			if (fits) {
+				continue;
+			}
+			const definition = definitions[0];
 			const expected = definition.min === definition.max ? `${definition.min}` : `${definition.min}–${definition.max}`;
-			diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${found[1]}" بتاخد ${expected} معامل، والنداء هنا بـ${count}`, 'arity'));
+			diagnostics.push(diagnosticAt(i, 0, lines[i].length, `"${found[1]}" تأخذ ${expected} معامل، والنداء هنا بـ${count}`, 'arity'));
 		}
 	}
 	return diagnostics;
 }
 
+// المدى الحقيقي للمعاملات: القيم الافتراضية اختيارية، واللي بعد «*» مفتاحي مش مكاني
+function signatureOf(params) {
+	let positional = 0;
+	let optional = 0;
+	let receiver = false;
+	let keywordOnly = false;
+	for (let index = 0; index < params.length; index++) {
+		const param = params[index].trim();
+		if (!param) {
+			continue;
+		}
+		if (param === '*') {
+			keywordOnly = true;
+			continue;
+		}
+		if (param.slice(0, 2) === '**') {
+			return { min: positional - optional, max: Infinity, receiver: receiver };
+		}
+		if (param.charAt(0) === '*') {
+			// المعامل المتغير بيسقّط الحد الأقصى بس؛ المطلوب اللي قبله يفضل مطلوب
+			return { min: positional - optional, max: Infinity, receiver: receiver };
+		}
+		if (index === 0 && param === 'هذا') {
+			receiver = true;
+		}
+		if (keywordOnly) {
+			continue;
+		}
+		positional += 1;
+		if (param.indexOf('=') !== -1) {
+			optional += 1;
+		}
+	}
+	return { min: positional - optional, max: positional, receiver: receiver };
+}
+
+function isNamedArgument(arg) {
+	const text = String(arg);
+	const at = text.indexOf('=');
+	if (at <= 0) {
+		return false;
+	}
+	const before = text.slice(at - 1, at + 1);
+	const after = text.slice(at, at + 2);
+	return before !== '=' && before !== '!' && before !== '<' && before !== '>' && after !== '==';
+}
+
 // trimStart محتاجة Chrome 66، وأقل نسخة معلنة 58، فبنستخدم تعبير نمطي بدالها
 function leadingTrim(text) {
 	return String(text).replace(/^[ \t]+/, '');
+}
+
+// نصوص وأرقام: نص مش مقفول، ورقم بصيغة غير صالحة، ونقطتين ناقصة بعد فاتحة كتلة
+function literalDiagnostics(lines) {
+	const diagnostics = [];
+	let quote = null;
+	let quoteLine = 0;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		const openedInside = quote !== null;
+		let j = 0;
+		while (j < line.length) {
+			if (quote) {
+				// """ أو \'\'\' مهرّبة جوه النص مش بتقفله
+				if (line.charAt(j) === '\\') {
+					j += 2;
+					continue;
+				}
+				if (line.slice(j, j + 3) === quote) {
+					quote = null;
+					j += 3;
+					continue;
+				}
+				j++;
+				continue;
+			}
+			const ch = line.charAt(j);
+			if (ch === '#') {
+				break;
+			}
+			const triple = line.slice(j, j + 3);
+			if (triple === '"""' || triple === "'''") {
+				quote = triple;
+				quoteLine = i;
+				j += 3;
+				continue;
+			}
+			if (ch === '"' || ch === "'") {
+				const start = j;
+				j++;
+				let closed = false;
+				while (j < line.length) {
+					if (line.charAt(j) === '\\') {
+						j += 2;
+						continue;
+					}
+					if (line.charAt(j) === ch) {
+						j++;
+						closed = true;
+						break;
+					}
+					j++;
+				}
+				if (!closed) {
+					diagnostics.push(diagnosticAt(i, start, start + 1, 'نص لم يتم إنهاؤه في هذا السطر', 'unterminated-string'));
+				}
+				continue;
+			}
+			j++;
+		}
+		if (openedInside) {
+			continue;
+		}
+		const masked = maskCode(line);
+		numberDiagnostics(masked, i, diagnostics);
+	}
+	if (quote) {
+		diagnostics.push(diagnosticAt(quoteLine, 0, lines[quoteLine].length, 'نص متعدد الأسطر لم يتم إنهاؤه', 'unterminated-string'));
+	}
+	return diagnostics;
+}
+
+function numberDiagnostics(masked, line, diagnostics) {
+	// بادئات الأنظمة في ألف عربية ولاتينية: س/x للستعشري، ث/b للثنائي، م/o للثماني.
+	// بنفحص كل خانات الرقم، مش أول خانة بس، لأن 0b102 خطأ زي 0b2 بالظبط
+	const rules = [
+		{ prefixes: ['x', 'X', '\u0633'], digits: /[0-9a-fA-F_]/, message: 'رقم ستعشري غير صحيح' },
+		{ prefixes: ['b', 'B', '\u062B'], digits: /[01_]/, message: 'رقم ثنائي غير صحيح' },
+		{ prefixes: ['o', 'O', '\u0645'], digits: /[0-7_]/, message: 'رقم ثماني غير صحيح' }
+	];
+	for (const rule of rules) {
+		for (const prefix of rule.prefixes) {
+			const pattern = new RegExp('(^|[^\\w\\u0600-\\u06FF])0' + prefix + '([0-9A-Za-z_\\u0600-\\u06FF]*)', 'g');
+			let found;
+			while ((found = pattern.exec(masked)) !== null) {
+				const digits = found[2];
+				// المحلل اللغوي في ألف بيتخطى الحروف العربية جوه الرقم (أرقام عربية وبادئات عربية)،
+				// فما نحكمش عليها هنا؛ الحكم على الخانات اللاتينية بس
+				const valid =
+					digits.length > 0 &&
+					digits.split('').every((ch) => rule.digits.test(ch) || /[\u0600-\u06FF]/.test(ch));
+				if (!valid) {
+					const start = found.index + found[1].length;
+					diagnostics.push(diagnosticAt(line, start, start + 2 + digits.length, rule.message, 'number-literal'));
+				}
+			}
+		}
+	}
+}
+
+// نقطتين ناقصة بعد فاتحة كتلة: السطر اللي بعده متزحزح، والشرط مش مكمّل على سطر تاني
+function colonDiagnostics(lines) {
+	const diagnostics = [];
+	for (let i = 0; i < lines.length; i++) {
+		const masked = maskCode(lines[i]);
+		const trimmed = masked.trim();
+		if (!trimmed || !startsWithKeyword(trimmed, BLOCK_OPENERS)) {
+			continue;
+		}
+		const last = trimmed.charAt(trimmed.length - 1);
+		if (last === ':' || last === ',' || last === '\\') {
+			continue;
+		}
+		// بلوك في سطر واحد: النقطتين موجودة وبعدها شفرة
+		const colonAt = trimmed.indexOf(':');
+		if (colonAt !== -1 && trimmed.slice(colonAt + 1).trim()) {
+			continue;
+		}
+		if (openBrackets(trimmed) !== 0) {
+			continue;
+		}
+		diagnostics.push(diagnosticAt(i, 0, lines[i].length, `نسيت ':' بعد "${trimmed.split(/[\s(]/)[0]}"`, 'missing-colon'));
+	}
+	return diagnostics;
+}
+
+// ألف بتسمح بضرب النص في رقم (تكرار)، وبتمنع الطرح والقسمة والباقي عليه.
+// الفحص ده بيفترض افتراضًا صريحًا: الاسم اللي بيتحط له نص مرة واحدة في الملف ومش بيتغير،
+// أو نص ثابت مكتوب في السطر نفسه. أي حالة تانية مش بنحكم عليها.
+const STRING_BLOCKED_OPS = { '-': 'الطرح', '/': 'القسمة', '%': 'حساب الباقي' };
+
+function stringLiteralAt(text) {
+	const trimmed = text.trim();
+	if (trimmed.length < 2) {
+		return null;
+	}
+	const first = trimmed.charAt(0);
+	const last = trimmed.charAt(trimmed.length - 1);
+	if ((first === '"' || first === "'") && last === first) {
+		return trimmed;
+	}
+	return null;
+}
+
+// نصوص السطر وموضع نهايتها، عشان نعرف العامل اللي بعد النص من غير ما نتلخبط في علامات التنصيص
+function blockedStringOperations(line) {
+	const hits = [];
+	let i = 0;
+	while (i < line.length) {
+		const ch = line.charAt(i);
+		if (ch === '#') {
+			break;
+		}
+		if (ch === '"' || ch === "'") {
+			const start = i;
+			const triple = line.slice(i, i + 3);
+			const quote = triple === '"""' || triple === "'''" ? triple : ch;
+			i += quote.length;
+			while (i < line.length) {
+				if (line.charAt(i) === '\\') {
+					i += 2;
+					continue;
+				}
+				if (line.slice(i, i + quote.length) === quote) {
+					i += quote.length;
+					break;
+				}
+				i++;
+			}
+			let j = i;
+			while (j < line.length && (line.charAt(j) === ' ' || line.charAt(j) === '\t')) {
+				j++;
+			}
+			const op = line.charAt(j);
+			if (STRING_BLOCKED_OPS[op] && line.charAt(j + 1) !== '=') {
+				let k = j + 1;
+				while (k < line.length && (line.charAt(k) === ' ' || line.charAt(k) === '\t')) {
+					k++;
+				}
+				// لازم يبقى بعد العامل قيمة، مش قوس قافل أو نهاية سطر
+				if (k < line.length && ')]}'.indexOf(line.charAt(k)) === -1) {
+					hits.push({ start: start, end: k, op: op });
+				}
+			}
+			continue;
+		}
+		i++;
+	}
+	return hits;
+}
+
+// فهرس أول ظهور للنص بداية من موضع، مع تخطي المهرّب بـ backslash
+function indexOfUnescaped(line, needle, from) {
+	for (let i = from; i <= line.length - needle.length; i++) {
+		if (line.charAt(i) === '\\') {
+			i++;
+			continue;
+		}
+		if (line.startsWith(needle, i)) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+// أسطر جوه نص ثلاثي: مش كود، فما ينفعش أي فحص سطري يحكم عليها
+function multilineStringLines(lines) {
+	const inside = new Set();
+	let quote = null;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		if (quote) {
+			inside.add(i);
+			if (indexOfUnescaped(line, quote, 0) !== -1) {
+				quote = null;
+			}
+			continue;
+		}
+		let j = 0;
+		while (j < line.length) {
+			const ch = line.charAt(j);
+			if (ch === '#') {
+				break;
+			}
+			const triple = line.slice(j, j + 3);
+			if (triple === '"""' || triple === "'''") {
+				const rest = indexOfUnescaped(line, triple, j + 3);
+				if (rest === -1) {
+					quote = triple;
+					inside.add(i);
+					break;
+				}
+				j = rest + 3;
+				continue;
+			}
+			if (ch === '"' || ch === "'") {
+				j++;
+				while (j < line.length) {
+					if (line.charAt(j) === '\\') {
+						j += 2;
+						continue;
+					}
+					if (line.charAt(j) === ch) {
+						j++;
+						break;
+					}
+					j++;
+				}
+				continue;
+			}
+			j++;
+		}
+	}
+	return inside;
+}
+
+function typeDiagnostics(lines, code) {
+	const diagnostics = [];
+	const insideString = multilineStringLines(lines);
+	const assignments = new Map();
+	const params = new Set();
+	for (let i = 0; i < code.length; i++) {
+		const definition = /^\s*دالة\s+[\u0600-\u06FFa-zA-Z0-9_]+\s*\(([^)]*)\)/.exec(code[i]);
+		if (definition) {
+			for (const param of definition[1].split(/[,،]/)) {
+				const name = param.trim().split(/[=*\s]/)[0];
+				if (name) {
+					params.add(name);
+				}
+			}
+		}
+		const assign = /^\s*([\u0600-\u06FFa-zA-Z0-9_]+)\s*=\s*(.*)$/.exec(lines[i]);
+		if (!assign) {
+			continue;
+		}
+		const name = assign[1];
+		const value = assign[2].trim();
+		if (!assignments.has(name)) {
+			assignments.set(name, { count: 0, stringLine: -1 });
+		}
+		const entry = assignments.get(name);
+		entry.count += 1;
+		if (stringLiteralAt(value) !== null) {
+			entry.stringLine = i;
+		}
+	}
+	// الاسم اللي بيتحط له نص مرة واحدة بس، ومش معامل دالة، ومش بيتغير في مكان تاني
+	const stringNames = new Map();
+	for (const [name, entry] of assignments) {
+		if (entry.count === 1 && entry.stringLine !== -1 && !params.has(name)) {
+			stringNames.set(name, entry.stringLine);
+		}
+	}
+
+	for (let i = 0; i < code.length; i++) {
+		const masked = code[i];
+		if (!masked.trim() || masked.trim().startsWith('#') || insideString.has(i)) {
+			continue;
+		}
+		// نص ثابت جنبه عامل ممنوع: "نص" - 1
+		for (const hit of blockedStringOperations(lines[i])) {
+			diagnostics.push(
+				diagnosticAt(i, hit.start, hit.end, `نص ثابت مع ${STRING_BLOCKED_OPS[hit.op]}: ألف بتسمح بضرب النص في رقم للتكرار، ولا تسمح بـ${STRING_BLOCKED_OPS[hit.op]} على النص`, 'string-type')
+			);
+		}
+		// اسم مربوط بنص، وجاء بعد عامل ممنوع
+		for (const [name, stringLine] of stringNames) {
+			if (i === stringLine) {
+				continue;
+			}
+			const pattern = new RegExp('(^|[^\\u0600-\\u06FFa-zA-Z0-9_.])' + name + '\\s*([-\/%])(?!=)', 'g');
+			let hit;
+			while ((hit = pattern.exec(masked)) !== null) {
+				const op = hit[2];
+				const at = hit.index + hit[1].length;
+				diagnostics.push(
+					diagnosticAt(i, at, at + name.length + 1, `"${name}" نص حسب تعريفه في السطر ${stringLine + 1}، و${STRING_BLOCKED_OPS[op]} على النص غير مسموح في ألف`, 'string-type')
+				);
+			}
+		}
+	}
+	return diagnostics;
+}
+
+function openBrackets(text) {
+	let depth = 0;
+	for (let index = 0; index < text.length; index++) {
+		const ch = text.charAt(index);
+		if (ch === '(' || ch === '[' || ch === '{') {
+			depth++;
+		} else if (ch === ')' || ch === ']' || ch === '}') {
+			depth--;
+		}
+	}
+	return depth;
+}
+
+// فحص الأقواس على مستوى الملف كله: القوس ممكن يتقسم على سطور، فالحكم في آخر الملف
+function bracketDiagnostics(lines) {
+	const stack = [];
+	const diagnostics = [];
+	let quote = null;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		let j = 0;
+		while (j < line.length) {
+			if (quote) {
+				// """ أو \'\'\' مهرّبة جوه النص مش بتقفله
+				if (line.charAt(j) === '\\') {
+					j += 2;
+					continue;
+				}
+				if (line.slice(j, j + 3) === quote) {
+					quote = null;
+					j += 3;
+					continue;
+				}
+				j++;
+				continue;
+			}
+			const ch = line.charAt(j);
+			if (ch === '#') {
+				break;
+			}
+			const triple = line.slice(j, j + 3);
+			if (triple === '"""' || triple === "'''") {
+				quote = triple;
+				j += 3;
+				continue;
+			}
+			if (ch === '"' || ch === "'") {
+				j++;
+				while (j < line.length) {
+					if (line.charAt(j) === '\\') {
+						j += 2;
+						continue;
+					}
+					if (line.charAt(j) === ch) {
+						j++;
+						break;
+					}
+					j++;
+				}
+				continue;
+			}
+			if (ch === '(' || ch === '[' || ch === '{') {
+				stack.push({ ch: ch, line: i, col: j });
+				j++;
+				continue;
+			}
+			if (ch === ')' || ch === ']' || ch === '}') {
+				const open = stack.pop();
+				if (!open) {
+					diagnostics.push(diagnosticAt(i, j, j + 1, 'قوس غالق بلا فاتح', 'bracket-close'));
+				} else if (!closingMatches(open.ch, ch)) {
+					diagnostics.push(diagnosticAt(i, j, j + 1, 'القوس الغالق لا يطابق الفاتح', 'bracket-mismatch'));
+				}
+				j++;
+				continue;
+			}
+			j++;
+		}
+	}
+	for (const open of stack) {
+		diagnostics.push(diagnosticAt(open.line, open.col, open.col + 1, 'قوس غير مغلق', 'bracket-open'));
+	}
+	return diagnostics;
+}
+
+function closingMatches(open, close) {
+	return (
+		(open === '(' && close === ')') || (open === '[' && close === ']') || (open === '{' && close === '}')
+	);
 }
 
 function computeDiagnostics(document) {
@@ -2629,6 +3582,11 @@ function computeDiagnostics(document) {
 			continue;
 		}
 		if (!startsWithKeyword(line, BLOCK_OPENERS)) {
+			continue;
+		}
+		// بلوك في سطر واحد: اللي بعد النقطتين شفرة، فمفيش سطر متزحزح بعده
+		const colonAt = trimmed.indexOf(':');
+		if (colonAt !== -1 && trimmed.slice(colonAt + 1).trim()) {
 			continue;
 		}
 		// السطر اللي بعد فاتحة البلوك لازم يكون متزحزح، إلا لو البلوك فاضي
@@ -2647,7 +3605,7 @@ function computeDiagnostics(document) {
 			diagnostics.push(
 				makeDiagnostic(
 					new vscode.Range(next, 0, next, nextLine.length),
-					`السطر اللي بعد "${trimmed.split(/[\s(]/)[0]}" لازم يكون متزحزح جوه البلوك`,
+					`السطر التالي لـ"${trimmed.split(/[\s(]/)[0]}" يجب أن يكون متزحزحًا داخل الكتلة`,
 					vscode.DiagnosticSeverity.Warning,
 					'block-indent'
 				)
@@ -2657,6 +3615,10 @@ function computeDiagnostics(document) {
 
 	diagnostics.push(...mixedIndentDiagnostics(lines));
 	diagnostics.push(...legacyKeywordDiagnostics(code));
+	diagnostics.push(...bracketDiagnostics(lines));
+	diagnostics.push(...literalDiagnostics(lines));
+	diagnostics.push(...colonDiagnostics(lines));
+	diagnostics.push(...typeDiagnostics(lines, code));
 	diagnostics.push(...unusedImportDiagnostics(text, lines, code));
 	diagnostics.push(...duplicateDefinitionDiagnostics(lines, code));
 	diagnostics.push(...argumentCountDiagnostics(lines, code));
@@ -2680,7 +3642,7 @@ function legacyKeywordDiagnostics(code) {
 			diagnostics.push(
 				makeDiagnostic(
 					new vscode.Range(i, start, i, start + 'لاجل'.length),
-					'«لاجل» بقت «لكل» في اللغة.',
+					'«لاجل» أصبحت «لكل» في اللغة.',
 					vscode.DiagnosticSeverity.Warning,
 					'legacy-for'
 				)
@@ -2926,14 +3888,14 @@ function registerRunCommand() {
 	return vscode.commands.registerCommand('alif.runCode', async () => {
 		const editor = activeEditor();
 		if (!editor) {
-			vscode.window.showInformationMessage('افتح ملف الف الأول.');
+			vscode.window.showInformationMessage('افتح ملف الف أولًا.');
 			return;
 		}
 		if (!isWorkspaceTrusted()) {
 			vscode.window.showWarningMessage(
 				hasWorkspaceTrustApi()
-					? 'الإضافة مش بتشغّل كود في مجلد مش موثوق. وثّق المجلد (Trust) الأول وبعدين شغّل.'
-					: 'النسخة دي من VS Code مفيهاش توثيق المجلدات (Workspace Trust، من إصدار 1.56). حدّث VS Code الأول عشان تقدر تشغّل الملف.'
+					? 'الإضافة لا تشغّل الكود في مساحة عمل غير موثوقة. وثّق مساحة العمل (Trust) أولًا ثم شغّل.'
+					: 'هذه النسخة من VS Code لا تحتوي على توثيق مساحة العمل (Workspace Trust، منذ الإصدار 1.56). حدّث VS Code أولًا لتتمكن من تشغيل الملف.'
 			);
 			return;
 		}
@@ -2950,7 +3912,7 @@ async function runOnDesktop(editor) {
 	const document = editor.document;
 	if (document.uri.scheme !== 'file') {
 		vscode.window.showInformationMessage(
-			'المستند ده مش ملف على القرص، فمينفعش يتشغّل بالمفسّر المحلي. احفظه في ملف الأول.'
+			'هذا المستند ليس ملفًا على القرص، لذا لا يمكن تشغيله بالمفسّر المحلي. احفظه في ملف أولًا.'
 		);
 		return;
 	}
@@ -2964,7 +3926,7 @@ async function runOnDesktop(editor) {
 	const exe = findInterpreter();
 	if (!exe) {
 		const choice = await vscode.window.showWarningMessage(
-			'مفيش مفسّر الف على الجهاز. حدّد مساره في الإعداد alif.interpreterPath، أو شغّل على سيرفر التشغيل.',
+			'لا يوجد مفسّر الف على الجهاز. حدّد مساره في الإعداد alif.interpreterPath، أو شغّل عبر سيرفر التشغيل.',
 			'افتح الإعداد',
 			'شغّل عبر السيرفر'
 		);
@@ -3035,7 +3997,6 @@ function findInterpreter() {
 const PLAYGROUND_URL = 'wss://alif-playground.onrender.com';
 const PLAYGROUND_TRIES = 4;
 const PLAYGROUND_RETRY_MS = 3000;
-const INPUT_GUARD = 'ادخل';
 
 let playgroundSocket = null;
 // المقبس اللي لسه بيتصل: الإلغاء لازم يقفله هو كمان مش بس يمنع المحاولة الجاية
@@ -3046,31 +4007,144 @@ let playgroundBusy = false;
 let playgroundRuns = 0;
 let runGeneration = 0;
 
-// اللوحة: مخرج البرنامج بس، من غير فواصل ولا هيدر. لوحة عادية مش تيرمنال،
-// لأن تيرمنال VS Code بيرسم العربي بالترتيب المنطقي من غير bidi فيطلع مقلوب.
 const ERROR_MARK = '\u2716 ';
 const ECHO_LINE = /^\s*-{3,}\s*$/;
 
-let outputChannel = null;
+// التشغيل في المتصفح في طرفية حقيقية: بتقبل الإدخال وبها Ctrl+C
+let runTerminal = null;
+let runPty = null;
+let runInput = '';
+let closingRunTerminal = false;
+let runTerminalWatcher = null;
 
-function playgroundChannel() {
-	if (!outputChannel) {
-		outputChannel = vscode.window.createOutputChannel('الف');
+function writeRun(text) {
+	if (runPty) {
+		// طرفية VS Code محتاجة \r\n: السطر اللي بيجي بـ\n لوحده بينزل سطر مع كل سطر
+		runPty.write(String(text).replace(/\r?\n/g, '\r\n'));
 	}
+}
+
+function runOutput() {
 	return {
-		append: (text) => outputChannel.append(String(text)),
-		appendLine: (text) => outputChannel.appendLine(String(text)),
-		error: (text) => outputChannel.appendLine(ERROR_MARK + String(text)),
-		clear: () => outputChannel.clear(),
-		show: () => outputChannel.show(true),
-		dispose: () => outputChannel.dispose()
+		append: (text) => writeRun(text),
+		appendLine: (text) => writeRun(String(text) + '\r\n'),
+		error: (text) => writeRun(ERROR_MARK + String(text) + '\r\n'),
+		clear: () => {},
+		show: () => {
+			if (runTerminal && runTerminal.show) {
+				runTerminal.show();
+			}
+		},
+		dispose: () => disposeRunTerminal()
 	};
+}
+
+function disposeRunTerminal() {
+	runInput = '';
+	runPty = null;
+	if (runTerminal) {
+		const terminal = runTerminal;
+		runTerminal = null;
+		if (terminal.dispose) {
+			terminal.dispose();
+		}
+	}
+}
+
+// المستخدم قفل الطرفية (أو الإضافة اتخلصت منها) أثناء التشغيل: لازم نقفل الاتصال
+// وننضّف حالة «شغال»، وإلا البرنامج بيفضل شغال على السيرفر والواجهة تحجب التشغيل الجاي
+function handleRunTerminalClosed() {
+	if (closingRunTerminal) {
+		return;
+	}
+	closingRunTerminal = true;
+	try {
+		disposeRunTerminal();
+		if (playgroundBusy) {
+			runGeneration += 1;
+			closePlayground();
+			setRunning(false);
+		}
+	} finally {
+		closingRunTerminal = false;
+	}
+}
+
+function openRunTerminal() {
+	if (runTerminal || !vscode.window.createTerminal) {
+		return;
+	}
+	const writeEmitter = new vscode.EventEmitter();
+	const closeEmitter = new vscode.EventEmitter();
+	const pty = {
+		onDidWrite: writeEmitter.event,
+		onDidClose: closeEmitter.event,
+		open: () => {},
+		close: () => handleRunTerminalClosed(),
+		handleInput: (data) => handleRunInput(data)
+	};
+	runPty = { write: (text) => writeEmitter.fire(String(text)) };
+	runTerminal = vscode.window.createTerminal({ name: 'الف', pty: pty });
+	if (!runTerminalWatcher && vscode.window.onDidCloseTerminal) {
+		runTerminalWatcher = vscode.window.onDidCloseTerminal((closed) => {
+			if (closed && closed === runTerminal) {
+				handleRunTerminalClosed();
+			}
+		});
+	}
+	if (runTerminal.show) {
+		runTerminal.show();
+	}
+}
+
+function sendRunInput(text) {
+	if (playgroundSocket && playgroundSocket.readyState === 1) {
+		playgroundSocket.send(JSON.stringify({ type: 'input', text: text }));
+	}
+}
+
+let lastInputWasCR = false;
+
+function handleRunInput(data) {
+	const text = String(data);
+	for (let i = 0; i < text.length; i++) {
+		const ch = text.charAt(i);
+		// \r و \n ممكن ييجوا في استدعاءين: \n اللي بعد \r مباشرة مش سطر جديد
+		if (ch === '\n' && lastInputWasCR) {
+			lastInputWasCR = false;
+			continue;
+		}
+		lastInputWasCR = ch === '\r';
+		if (ch === '\u0003') {
+			stopRun();
+			return;
+		}
+		if (ch === '\r' || ch === '\n') {
+			// لصق سطر من ويندوز بييجي \r\n، ولو اعتبرناهم اتنين هيتبعت سطر فاضي ورا كل سطر
+			if (ch === '\r' && text.charAt(i + 1) === '\n') {
+				i += 1;
+			}
+			writeRun('\r\n');
+			sendRunInput(runInput);
+			runInput = '';
+			continue;
+		}
+		if (ch === '\u007f' || ch === '\b') {
+			if (runInput) {
+				runInput = runInput.slice(0, -1);
+				writeRun('\b \b');
+			}
+			continue;
+		}
+		runInput += ch;
+		writeRun(ch);
+	}
 }
 
 // السيرفر على خطة مجانية وبيصحى بعد سكون، فأول اتصال بياخد وقت: بنستنى ونعيد بدل ما نفشل فورًا
 function connectPlayground(output) {
 	if (typeof WebSocket === 'undefined') {
-		return Promise.reject(new Error('WebSocket مش متاح في البيئة دي'));
+		return Promise.reject(new Error('WebSocket غير متاح في هذه البيئة'));
 	}
 	return new Promise((resolve, reject) => {
 		let tries = 0;
@@ -3129,9 +4203,31 @@ function connectPlayground(output) {
 	});
 }
 
+let stopItem = null;
+
+// زر إيقاف ظاهر طول ما في برنامج شغال، عشان ما يبقاش المستخدم محجوز بلا زر
+function renderStopControl() {
+	if (!vscode.window.createStatusBarItem) {
+		return;
+	}
+	if (!stopItem) {
+		const alignment = vscode.StatusBarAlignment ? vscode.StatusBarAlignment.Left : 1;
+		stopItem = vscode.window.createStatusBarItem(alignment, 99);
+		stopItem.text = '$(debug-stop) إيقاف';
+		stopItem.tooltip = 'إيقاف البرنامج الجاري';
+		stopItem.command = 'alif.stopRun';
+	}
+	if (playgroundBusy) {
+		stopItem.show();
+	} else {
+		stopItem.hide();
+	}
+}
+
 function setRunning(running) {
 	playgroundBusy = running;
 	vscode.commands.executeCommand('setContext', 'alif.running', running);
+	renderStopControl();
 }
 
 function closePlayground() {
@@ -3167,7 +4263,7 @@ function finishRun(output, notice, exitCode) {
 		output.error(notice);
 	}
 	if (typeof exitCode === 'number' && exitCode !== 0) {
-		output.error('كود الخروج: ' + exitCode);
+		output.error('رمز الخروج: ' + exitCode);
 	}
 }
 
@@ -3177,16 +4273,20 @@ function stopRun() {
 	if (terminal) {
 		terminal.dispose();
 		terminal = null;
-		vscode.window.showInformationMessage('اتقفلت طرفية التشغيل، والمفسّر وقف.');
+		vscode.window.showInformationMessage('أُغلقت طرفية التشغيل، وتوقف المفسّر.');
 		return;
 	}
-	const output = playgroundChannel();
+	const output = runOutput();
 	if (!playgroundBusy) {
-		vscode.window.showInformationMessage('مفيش برنامج شغال دلوقتي.');
+		// حالة عالقة: ننضّفها بدل ما نحجب التشغيل لحد ما المستخدم يعيد تحميل المحرر
+		closePlayground();
+		disposeRunTerminal();
+		setRunning(false);
+		vscode.window.showInformationMessage('لا يوجد برنامج قيد التشغيل الآن. نُظّفت حالة التشغيل العالقة.');
 		return;
 	}
 	runGeneration += 1;
-	finishRun(output, 'اتقفل الاتصال. البرنامج بيكمل على السيرفر لحد ما يخلص، مفيش أمر إيقاف في بروتوكول التشغيل.');
+	finishRun(output, 'أُوقف البرنامج، وأُغلق الاتصال بالسيرفر.');
 }
 
 function markErrorLine(editor, text) {
@@ -3212,16 +4312,6 @@ function markErrorLine(editor, text) {
 	editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
 }
 
-function askForInput() {
-	vscode.window
-		.showInputBox({ prompt: 'البرنامج مستني إدخال', placeHolder: 'اكتب سطر واحد' })
-		.then((value) => {
-			if (playgroundSocket && playgroundSocket.readyState === 1) {
-				playgroundSocket.send(JSON.stringify({ type: 'input', text: value == null ? '' : value }));
-			}
-		});
-}
-
 // السيرفر بيبعت سطر صدى فيه اسم الملف والتوقيت، وبنشيله عشان اللوحة تفضل مخرج البرنامج بس
 function stripEcho(text) {
 	if (!text) {
@@ -3232,7 +4322,7 @@ function stripEcho(text) {
 	return lines.filter((line) => !ECHO_LINE.test(line.replace(/\r?\n$/, ''))).join('');
 }
 
-function handleFrame(raw, editor, output, source) {
+function handleFrame(raw, editor, output) {
 	let frame;
 	try {
 		frame = JSON.parse(raw);
@@ -3245,10 +4335,6 @@ function handleFrame(raw, editor, output, source) {
 		const clean = stripEcho(text);
 		if (clean) {
 			output.append(clean);
-		}
-		// ادخل() بييجي كإطار output من غير سطر جديد، وبنستنى رد المستخدم
-		if (source.indexOf(INPUT_GUARD) !== -1 && text && !/\n$/.test(text)) {
-			askForInput();
 		}
 		return;
 	}
@@ -3264,13 +4350,14 @@ function handleFrame(raw, editor, output, source) {
 }
 
 async function runInBrowser(editor) {
-	const output = playgroundChannel();
-	output.show(true);
 	if (playgroundBusy) {
-		output.appendLine('فيه برنامج شغال بالفعل. اضغط إيقاف الأول.');
+		vscode.window.showInformationMessage('هناك برنامج قيد التشغيل بالفعل. اضغط «إيقاف» في شريط الحالة أو Ctrl+C في الطرفية.');
 		return;
 	}
-	output.clear();
+	disposeRunTerminal();
+	openRunTerminal();
+	const output = runOutput();
+	output.show();
 	setRunning(true);
 	playgroundRuns += 1;
 	const generation = ++runGeneration;
@@ -3284,10 +4371,10 @@ async function runInBrowser(editor) {
 			return;
 		}
 		if (String((error && error.message) || error).indexOf('WebSocket') !== -1) {
-			finishRun(output, 'البيئة دي ما فيهاش WebSocket، فالتشغيل عبر السيرفر مش متاح فيها. شغّل المفسّر المحلي.');
+			finishRun(output, 'هذه البيئة لا تحتوي على WebSocket، لذا التشغيل عبر السيرفر غير متاح فيها. شغّل المفسّر المحلي.');
 			return;
 		}
-		finishRun(output, 'مش قادر أوصل بسيرفر التشغيل بعد ' + PLAYGROUND_TRIES + ' محاولات. اتأكد من الإنترنت وجرب تاني.');
+		finishRun(output, 'تعذّر الاتصال بسيرفر التشغيل بعد ' + PLAYGROUND_TRIES + ' محاولات. تحقق من الاتصال بالإنترنت وحاول مرة أخرى.');
 		return;
 	}
 	noteServerReachable();
@@ -3297,11 +4384,11 @@ async function runInBrowser(editor) {
 	}
 	const socket = playgroundSocket;
 	const source = editor.document.getText();
-	socket.onmessage = (event) => handleFrame(event.data, editor, output, source);
+	socket.onmessage = (event) => handleFrame(event.data, editor, output);
 	socket.onclose = () => {
 		playgroundSocket = null;
 		if (playgroundBusy) {
-			finishRun(output, 'الاتصال بالسيرفر اتقطع قبل ما البرنامج يخلص.');
+			finishRun(output, 'انقطع الاتصال بالسيرفر قبل أن ينتهي البرنامج.');
 		}
 	};
 	socket.send(JSON.stringify({ type: 'run', code: source }));
@@ -3331,9 +4418,9 @@ const SAMPLE = `# مثال بلغة الف
 اذا س == 3:
     اطبع("تم")
 والا:
-    اطبع("لسه")
+    اطبع("ليس بعد")
 
-# السطر اللي تحت إنجليزي، لازم يفضل من الشمال لليمين
+# السطر التالي بالإنجليزية، ويجب أن يبقى من اليسار إلى اليمين
 اطبع("const total = 1 + 2;")
 `;
 
@@ -3444,10 +4531,10 @@ function statusText() {
 
 function statusTooltip() {
 	if (alifVersion.source === 'local' && alifVersion.version) {
-		return 'إصدار لغة ألف اللي شغال: ' + alifVersion.version + ' (من المفسّر المحلي: ' + alifVersion.command + ')';
+		return 'إصدار لغة ألف قيد التشغيل: ' + alifVersion.version + ' (من المفسّر المحلي: ' + alifVersion.command + ')';
 	}
 	if (alifVersion.source === 'server') {
-		return 'متصل بسيرفر التشغيل. بروتوكول السيرفر مش بيرجّع رقم إصدار، فمفيش رقم هنا.';
+		return 'متصل بسيرفر التشغيل. بروتوكول السيرفر لا يعيد رقم إصدار، لذا لا يوجد رقم هنا.';
 	}
 	return '';
 }

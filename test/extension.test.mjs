@@ -22,6 +22,40 @@ const contributes = pkg.contributes || {};
 
 const SOURCE = read('src', 'web.js');
 
+// المقتطفات بقت جوه web.js نفسها: بنقراها من الكود عشان الاختبارات تفحص نفس اللي بيتبعت
+// الاسم ممكن يتكرر من مصدرين (كلمة لغة ومقتطف مثلًا)، بشرط إن المستخدم يفرّق بينهم
+function indistinguishableDuplicates(items) {
+	const byLabel = new Map();
+	for (const item of items) {
+		const label = String(item.label);
+		if (!byLabel.has(label)) {
+			byLabel.set(label, []);
+		}
+		byLabel.get(label).push({ kind: item.kind, detail: String(item.detail || '') });
+	}
+	const bad = [];
+	for (const [label, entries] of byLabel) {
+		if (entries.length < 2) {
+			continue;
+		}
+		const kinds = new Set(entries.map((entry) => entry.kind));
+		const details = new Set(entries.map((entry) => entry.detail));
+		if (kinds.size < entries.length || details.size < entries.length) {
+			bad.push(label);
+		}
+	}
+	return bad;
+}
+
+function snippetsFromSource() {
+	const start = SOURCE.indexOf('const SNIPPETS = ');
+	assert.notEqual(start, -1, 'مفيش SNIPPETS في web.js');
+	const from = SOURCE.indexOf('{', start);
+	const end = SOURCE.indexOf('\n};', from);
+	assert.notEqual(end, -1, 'SNIPPETS مش مقفولة صح');
+	return JSON.parse(SOURCE.slice(from, end + 2));
+}
+
 function loadExtension(vscodeApi, extraModules = {}) {
 	const factory = new Function('module', 'exports', 'require', SOURCE);
 	const mod = { exports: {} };
@@ -143,7 +177,6 @@ test('كل ملف بيشاور عليه المانيفست موجود فعلًا
 		if (language.configuration) referenced.add(language.configuration);
 	}
 	for (const grammar of contributes.grammars || []) referenced.add(grammar.path);
-	for (const snippet of contributes.snippets || []) referenced.add(snippet.path);
 	for (const theme of contributes.themes || []) referenced.add(theme.path);
 	for (const iconTheme of contributes.iconThemes || []) referenced.add(iconTheme.path);
 	if (contributes.configuration && contributes.configuration.path) referenced.add(contributes.configuration.path);
@@ -279,7 +312,7 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	await command('alif.runCode')();
 	assert.equal(log.terminals.length, 2, 'الإضافة شغّلت كود في مجلد مش موثوق');
 	assert.equal(log.terminals[1].sent.length, sentBefore, 'أمر اتزرع في التيرمنال في مجلد مش موثوق');
-	assert.match(log.notices.at(-1).message, /مش موثوق/, 'مفيش تحذير في مجلد مش موثوق');
+	assert.match(log.notices.at(-1).message, /غير موثوق/, 'مفيش تحذير في مجلد مش موثوق');
 
 	// نسخة VS Code أقدم من 1.56: مفيش `workspace.isTrusted`، فتتعتبر غير موثوقة (مش العكس)
 	api.workspace.isTrusted = undefined;
@@ -290,7 +323,7 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	assert.match(log.notices.at(-1).message, /1\.56/, 'رسالة النسخة القديمة مش بتوضّح إن VS Code قديم');
 	api.workspace.isTrusted = true;
 
-	// متصفح: مفيش تيرمنال، والناتج في لوحة "الف"
+	// متصفح: طرفية بتقبل الإدخال، ورسالة غياب WebSocket بتوصل لها
 	api.env.uiKind = api.UIKind.Web;
 	const realWebSocket = globalThis.WebSocket;
 	delete globalThis.WebSocket;
@@ -299,14 +332,10 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	} finally {
 		globalThis.WebSocket = realWebSocket;
 	}
-	assert.equal(log.terminals.length, 2, 'مسار المتصفح فتح تيرمنال');
-	assert.equal(log.outputs.length, 1, 'مسار المتصفح مفتحش لوحة المخرجات');
-	assert.match(log.outputs[0].name, /الف/);
-	assert.match(
-		log.outputs[0].lines.join('\n'),
-		/WebSocket/,
-		'رسالة غياب WebSocket مش ظاهرة للمستخدم'
-	);
+	assert.equal(log.terminals.length, 3, 'مسار المتصفح مفتحش طرفية');
+	const runTerminal = log.terminals[2];
+	assert.match(runTerminal.name, /الف/);
+	assert.match(runTerminal.written.join(''), /WebSocket/, 'رسالة غياب WebSocket مش ظاهرة للمستخدم');
 
 	// بيئة ويب من أول التفعيل: مفيش قراءة إصدار محلي، وأول اتصال بالسيرفر بيعرض «الف · سيرفر»
 	const web = activate({ child_process: fakeChild }, (webApi) => {
@@ -381,13 +410,13 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	const problemLines = [
 		'استورد وقت',
 		'',
-		'دالة أهلا (اسم)',
+		'دالة أهلا(اسم):',
 		'\tاطبع(اسم)',
 		'',
-		'دالة أهلا (اسم)',
+		'دالة أهلا(اسم):',
 		'\tاطبع(اسم)',
 		'',
-		'دالة تانيه (س، ص)',
+		'دالة تانيه(س، ص):',
 		'\tاطبع(س)',
 		'',
 		' \tاطبع("س")',
@@ -404,15 +433,15 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	const problemMessages = problemSet.items.map((item) => item.message);
 	assert.equal(problemMessages.length, 4, 'عدد التشخيصات الأوسع مش متوقع: ' + problemMessages.join(' | '));
 	assert.ok(
-		problemMessages.some((message) => message.includes('"وقت"') && message.includes('مش مستخدم')),
+		problemMessages.some((message) => message.includes('"وقت"') && message.includes('غير مستخدم')),
 		'الاستيراد غير المستخدم مش متبلّغ عنه'
 	);
 	assert.ok(
-		problemMessages.some((message) => message.includes('"أهلا"') && message.includes('سطر 3')),
+		problemMessages.some((message) => message.includes('"أهلا"') && message.includes('السطر 3')),
 		'التعريف المكرر مش متبلّغ عنه'
 	);
 	assert.ok(
-		problemMessages.some((message) => message.includes('مسافات وتابات')),
+		problemMessages.some((message) => message.includes('مسافات ومحارف جدولة')),
 		'التزحزح المختلط مش متبلّغ عنه'
 	);
 	assert.ok(
@@ -424,7 +453,7 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	const healthyLines = [
 		'استورد وقت',
 		'',
-		'دالة رسم (س، عرض = 10)',
+		'دالة رسم(س، عرض = 10):',
 		'\tاطبع(س، عرض)',
 		'',
 		'رسم(س)',
@@ -461,7 +490,8 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	const sentWith = async (shell) => {
 		api.env.shell = shell;
 		await command('alif.runCode')();
-		return log.terminals[log.terminals.length - 1].sent.slice(-1)[0];
+		const desktop = log.terminals.filter((entry) => entry.name === 'alif');
+		return desktop[desktop.length - 1].sent.slice(-1)[0];
 	};
 	assert.equal(
 		await sentWith('/bin/bash'),
@@ -531,9 +561,7 @@ test('قواعد اللغة (tmLanguage) سليمة', () => {
 });
 
 test('الـsnippets سليمة', () => {
-	const snippetEntry = (contributes.snippets || [])[0];
-	assert.ok(snippetEntry, 'مفيش snippets معلنة');
-	const snippets = JSON.parse(read(snippetEntry.path));
+	const snippets = snippetsFromSource();
 
 	const names = Object.keys(snippets);
 	assert.ok(names.length > 0, 'ملف الـsnippets فاضي');
@@ -565,6 +593,40 @@ test('الـsnippets سليمة', () => {
 	assert.ok(fn, 'مفيش snippet لإنشاء دالة');
 	assert.equal(fn.body[0], 'دالة ${1:اسم_الدالة}(${2}):', 'سطر تعريف الدالة مش بالنمط المطلوب');
 	assert.match(fn.body[1] || '', /^\t/, 'جسم الدالة مش في سطر جديد بمسافة بادئة');
+});
+
+test('نصوص الواجهة بالفصحى من غير كلمات عامية', () => {
+	// الكلمات دي بتتسرّب من العامية لنص المستخدم بيشوفه؛ تعليقات الكود مستثناة لأنها مش نص واجهة
+	const dialect = ['مش', 'اللي', 'بتاع', 'عشان', 'كده', 'جواه', 'فاضي', 'شئ', 'مفيش', 'دلوقتي', 'ازاي', 'لسه', 'يعني', 'تاني', 'زي'];
+	const escaped = (word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	// الحدود على الحروف العربية بس، والكلمة مقصوصة، عشان «زي المثال» و«زي،» يتلقطوا
+	const hasWord = (text, word) =>
+		new RegExp('(^|[^\\u0621-\\u064A])' + escaped(String(word).trim()) + '($|[^\\u0621-\\u064A])').test(text);
+
+	// الحارس نفسه لازم يلقط الحالات اللي اتقالت في المراجعة
+	assert.ok(hasWord('زي المثال', 'زي'), 'الحارس مش بيلقط «زي المثال»');
+	assert.ok(hasWord('زي،', 'زي'), 'الحارس مش بيلقط «زي،»');
+	assert.ok(!hasWord('الزيادة', 'زي'), 'الحارس بيلقط «زي» جوه كلمة سليمة');
+
+	const display = [
+		pkg.displayName,
+		pkg.description,
+		pkg.capabilities.untrustedWorkspaces.description,
+		...contributes.commands.map((command) => command.title),
+		...Object.values(contributes.configuration.properties).map((property) => property.markdownDescription),
+	];
+	const snippets = snippetsFromSource();
+	for (const [name, snippet] of Object.entries(snippets)) {
+		display.push(name, snippet.description);
+	}
+	const code = SOURCE.split('\n').filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join('\n');
+
+	for (const word of dialect) {
+		for (const text of display) {
+			assert.ok(!hasWord(text, word), 'نص واجهة فيه كلمة عامية «' + word + '»: ' + text);
+		}
+		assert.ok(!hasWord(code, word), 'كود الإضافة فيه كلمة عامية في نص بيظهر للمستخدم: «' + word + '»');
+	}
 });
 
 test('الثيم فيه ألوان صالحة', () => {
@@ -1222,7 +1284,7 @@ test('مخطط الملف بيرجّع الدوال والأصناف والمت�
 });
 
 // أقل نسخة معلنة في المانيفست هي اللي بيتشحن عليها الملف، فممنوع أي صيغة أو API أحدث منها.
-// VS Code 1.14 = Electron 1.7 / Chrome 58، فمفيش Unicode property escapes ولا lookbehind
+// أقل نسخة معلنة 1.40 = Electron 4 / Chrome 69، والقايمة دي أضيق من كده بالعمد
 // ولا optional chaining ولا nullish coalescing ولا أي API اتضافت بعد Chrome 58.
 test('الملف اللي بيتشحن ما فيهوش صيغة ولا API أحدث من أقل نسخة معلنة', () => {
 	const source = read('src/web.js');
@@ -1286,7 +1348,7 @@ test('خط الأساس: كل أمر في المانيفست متسجل، ومف
 });
 
 test('خط الأساس: المقاطع 45، وكل مقطع له prefix وbody ووصف', () => {
-	const snippets = JSON.parse(read('src', 'snippets', 'alif.json'));
+	const snippets = snippetsFromSource();
 	const names = Object.keys(snippets);
 	assert.equal(names.length, 45, 'عدد المقاطع اتغير');
 	for (const name of names) {
@@ -1467,7 +1529,7 @@ test('طي البلوكات: الدالة والصنف والشرط والتعل
 });
 
 test('المقاطع: كل prefix فريد، والجديد مبني على كلمات اللغة', () => {
-	const snippets = JSON.parse(read('src', 'snippets', 'alif.json'));
+	const snippets = snippetsFromSource();
 	const prefixes = Object.values(snippets).map((snippet) => String(snippet.prefix));
 	assert.equal(new Set(prefixes).size, prefixes.length, 'في prefix متكرر بين المقاطع');
 
@@ -1504,8 +1566,8 @@ test('خط الأساس: الإكمال بيجيب أسماء المستخدمة
 test('خط الأساس: التشخيصات بتنبّه على التزحزح بس', () => {
 	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
 	const { log, api } = activate({ child_process: fakeChild });
-	const bad = fakeDocument(api, 'اذا صحيح\nاطبع(1)\n', '/ws/سيء.alif');
-	const good = fakeDocument(api, 'اذا صحيح\n    اطبع(1)\n', '/ws/سليم.alif');
+	const bad = fakeDocument(api, 'اذا صحيح:\nاطبع(1)\n', '/ws/سيء.alif');
+	const good = fakeDocument(api, 'اذا صحيح:\n    اطبع(1)\n', '/ws/سليم.alif');
 	const run = (document) => {
 		log.handlers.onDidOpen(document);
 		const last = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
@@ -1811,7 +1873,7 @@ test('الإكمال بيرتّب بالأقرب نطاقًا والأكتر ا�
 	// الترتيب اللي حسبناه هو اللي بيتعرض
 	const sortTexts = items.map((item) => String(item.sortText));
 	assert.deepEqual([...sortTexts].sort(), sortTexts, 'مفاتيح الترتيب مش تصاعدية');
-	assert.equal(new Set(labels).size, labels.length, 'فيه اقتراحات مكررة');
+	assert.deepEqual(indistinguishableDuplicates(items), [], 'فيه اقتراحات متكررة من غير ما تفرّق بينها');
 });
 
 test('مخطط الملف: نهاية جوه المدى، وإعادة الإسناد مش رمز جديد، والمتغير مش حاوية', () => {
@@ -1886,7 +1948,7 @@ test('شيل الاستيراد بيمسح الاستيراد المقسم عل�
 
 	const split = fakeDocument(api, files['/ws/مقسم.alif'], '/ws/مقسم.alif');
 	const splitActions = await codeActions.provideCodeActions(split, new api.Range(1, 0, 1, 3));
-	const removal = splitActions.find((action) => String(action.title).includes('شيل الاستيراد'));
+	const removal = splitActions.find((action) => String(action.title).includes('احذف الاستيراد'));
 	assert.ok(removal, 'مفيش إجراء شيل للاستيراد المقسم');
 	const deleted = removal.edit.edits.find((item) => item.deleted);
 	assert.equal(deleted.range.start.line, 0, 'المسح مش بيبدأ من أول سطر الاستيراد');
@@ -1913,7 +1975,7 @@ test('شيل الاستيراد بيمسح سطر الرياضيات بالظب�
 	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
 	const document = fakeDocument(api, text, '/ws/استيرادات.alif');
 	const actions = await providerOf(log, 'codeActions').provideCodeActions(document, new api.Range(0, 0, 0, 0));
-	const removals = actions.filter((action) => String(action.title).includes('شيل الاستيراد'));
+	const removals = actions.filter((action) => String(action.title).includes('احذف الاستيراد'));
 	assert.equal(removals.length, 1, 'عدد إجراءات شيل الاستيراد غلط: ' + removals.map((a) => a.title).join(' | '));
 	assert.ok(String(removals[0].title).includes('الرياضيات'), 'الإجراء اتوجه للاستيراد الغلط');
 	const deleted = removals[0].edit.edits.find((item) => item.deleted);
@@ -2078,8 +2140,8 @@ test('الإكمال مابيكررش اسم من المكتبة موجود في
 	// الاسم لازم ييجي من المكتبة مرة واحدة بالظبط: مرة من غير اقتراح، ومرتين لو اتكرر
 	const libraryCopies = labels.filter((label) => label === 'قرب');
 	assert.equal(libraryCopies.length, 1, 'اسم المكتبة ظهر ' + libraryCopies.length + ' مرة بدل مرة واحدة');
-	const repeated = labels.filter((label, index) => labels.indexOf(label) !== index);
-	assert.equal(repeated.length, 0, 'في اقتراح مكرر: ' + repeated.slice(0, 5).join('، '));
+	const repeated = indistinguishableDuplicates(items);
+	assert.deepEqual(repeated, [], 'في اقتراح مكرر من غير تفريق: ' + repeated.slice(0, 5).join('، '));
 });
 
 test('«لاجل» بتتشخّص بره النصوص والتعليقات وإصلاحها «لكل»', async () => {
@@ -2167,4 +2229,609 @@ test('«لكل» موجودة في كل مكان كانت فيه «لاجل»: �
 	assert.ok(item, '«لكل» مش في الإكمال');
 	assert.equal(item.kind, api.CompletionItemKind.Keyword, '«لكل» مش كلمة مفتاحية في الإكمال');
 	assert.ok(item.documentation, '«لكل» من غير شرح');
+});
+
+test('التشغيل في المتصفح بيقبل إدخال، وبيقف من الطرفية وزر الإيقاف', async () => {
+	class OpenSocket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) this.onopen();
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	const sockets = [];
+	class RecordingSocket extends OpenSocket {
+		constructor() {
+			super();
+			sockets.push(this);
+		}
+	}
+	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
+		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
+	});
+	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/i.alif', toString: () => 'file:///tmp/i.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اسم = ادخل("اسمك: ")',
+			save: async () => true,
+		},
+	};
+	const realSocket = globalThis.WebSocket;
+	globalThis.WebSocket = RecordingSocket;
+	try {
+		await command('alif.runCode')();
+	} finally {
+		globalThis.WebSocket = realSocket;
+	}
+
+	// طرفية حقيقية: الإدخال بيتكتب جواها، ومفيش صندوق إدخال منفصل
+	const terminal = log.terminals[0];
+	assert.ok(terminal && terminal.pty, 'مسار المتصفح مفتحش طرفية');
+	assert.equal(terminal.name, 'الف', 'اسم طرفية التشغيل غلط');
+
+	const stopItem = log.statusBar.find((item) => item.command === 'alif.stopRun');
+	assert.ok(stopItem, 'مفيش زر إيقاف مربوط بأمر الإيقاف');
+	assert.equal(stopItem.visible, true, 'زر الإيقاف مش ظاهر وقت التشغيل');
+
+	terminal.pty.handleInput('محمد\r');
+	const input = JSON.parse(sockets[0].sent[1] || '{}');
+	assert.deepEqual(input, { type: 'input', text: 'محمد' }, 'السطر المكتوب في الطرفية ما اتبعتش للبرنامج');
+	assert.match(terminal.written.join(''), /محمد/, 'الطرفية ما عرضتش اللي اتكتب');
+
+	// Ctrl+C بيوقف التشغيل، والمقبس بيتقفل، وزر الإيقاف بيختفي
+	terminal.pty.handleInput('\u0003');
+	assert.equal(sockets[0].readyState, 3, 'المقبس فضل مفتوح بعد Ctrl+C');
+	assert.equal(stopItem.visible, false, 'زر الإيقاف فضل ظاهر بعد الوقوف');
+
+	// حالة عالقة: الإيقاف بلا تشغيل فعلي بينضّف ويقول للمستخدم
+	await command('alif.stopRun')();
+	const notice = log.notices.at(-1).message;
+	assert.match(notice, /حالة التشغيل العالقة/, 'الإيقاف بلا تشغيل ما شرحش أنه نظّف الحالة');
+});
+
+test('تشخيص الأقواس: غير مغلق في نداء أو تعريف، وغالق بلا فاتح، وغير متطابق', () => {
+	const { log, api } = activate();
+	const codesFor = (text) => {
+		const document = {
+			languageId: 'alif',
+			lineCount: text.split('\n').length,
+			uri: { scheme: 'file', fsPath: '/tmp/b.alif', toString: () => 'file:///tmp/b.alif' },
+			getText: () => text,
+		};
+		log.handlers.onDidOpen(document);
+		const set = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return set.items.map((item) => ({ code: item.code && item.code.value, line: item.range.start.line, message: item.message }));
+	};
+
+	// نداء سطر قوسه ما اتقفلش: التشخيص على سطر الفتح
+	const openCall = codesFor('اطبع("س"\nس = 1\n');
+	const callIssue = openCall.filter((item) => item.code === 'bracket-open');
+	assert.equal(callIssue.length, 1, 'القوس غير المغلق في النداء ما اتشخّصش: ' + JSON.stringify(openCall));
+	assert.equal(callIssue[0].line, 0, 'التشخيص اتحط على سطر غلط');
+
+	// تعريف دالة قوسه ما اتقفلش
+	const openDef = codesFor('دالة تتبع(الارتفاع، الكتلة = 0.045\n');
+	assert.equal(openDef.filter((item) => item.code === 'bracket-open').length, 1, 'قوس تعريف الدالة ما اتشخّصش');
+
+	// نداء مقسوم على سطرين سليم: مفيش تشخيص
+	assert.deepEqual(codesFor('اطبع(\n    "س"\n)\n'), [], 'نداء على أكتر من سطر اتشخّص غلط');
+
+	// قوس غالق بلا فاتح
+	const extra = codesFor('اطبع("س"))\n');
+	assert.equal(extra.filter((item) => item.code === 'bracket-close').length, 1, 'القوس الزايد ما اتشخّصش');
+
+	// قوس غالق لا يطابق الفاتح
+	const mismatch = codesFor('اطبع("س"]\n');
+	assert.equal(mismatch.filter((item) => item.code === 'bracket-mismatch').length, 1, 'عدم التطابق ما اتشخّصش');
+
+	// أقواس جوه نص أو تعليق أو نص متعدد السطور: مفيش تشخيص
+	assert.deepEqual(codesFor('اطبع("(")\n# (\n'), [], 'قوس جوه نص أو تعليق اتشخّص غلط');
+	assert.deepEqual(codesFor('ن = """\n( ]\n"""\n'), [], 'قوس جوه نص متعدد السطور اتشخّص غلط');
+});
+
+test('كود ألف السليم ما بيطلعش أي تشخيص: أنماط مكتبة ألف الرسمية', () => {
+	const { log } = activate();
+	const codesFor = (text) => {
+		const document = {
+			languageId: 'alif',
+			lineCount: text.split('\n').length,
+			uri: { scheme: 'file', fsPath: '/tmp/lib.aliflib', toString: () => 'file:///tmp/lib.aliflib' },
+			getText: () => text,
+		};
+		log.handlers.onDidOpen(document);
+		const set = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return set.items.map((item) => (item.code && item.code.value) + ': ' + item.message);
+	};
+
+	// صنفان بنفس أسماء الدوال، ودالة صنف بمعامل «هذا»، ومعاملات مفتاحية بعد «*»، واستيراد نجمي
+	const library = [
+		'استورد برمجيات_الترميز',
+		'من برمجيات_الترميز استورد *',
+		'',
+		'صنف الترميز:',
+		'\tدالة ترميز(هذا, مدخل, اخطاء="strict"):',
+		'\t\tارجع مدخل',
+		'',
+		'صنف مرمز_تزايدي:',
+		'\tدالة ترميز(هذا, مدخل):',
+		'\t\tارجع مدخل',
+		'',
+		'دالة _ثبت(وحدة, اخرى, *, تجاوز=خطأ):',
+		'\tارجع صح',
+		'',
+		'دالة نادِ(كائن):',
+		'\t_ثبت(كائن, 1)',
+		'\tارجع كائن.ترميز("س")',
+		'',
+		'دالة _حالة():',
+		'\tاذا 1:',
+		'\t\tدالة _داخل():',
+		'\t\t\tارجع صح',
+		'\tوالا:',
+		'\t\tدالة _داخل():',
+		'\t\t\tارجع خطأ',
+		'',
+		'اذا 1: ارجع 1',
+	].join('\n');
+	assert.deepEqual(codesFor(library), [], 'كود سليم طلعت عليه تشخيصات');
+
+	// والأخطاء الحقيقية لسه بتتلقّط
+	const broken = ['دالة أ(س, ص):', '\tارجع س', '', 'أ(1)'].join('\n');
+	assert.match(codesFor(broken).join(' | '), /arity/, 'نداء بعدد معاملات غلط ما اتشخّصش');
+});
+
+test('تشخيصات المعجم: نص غير منتهٍ ورقم غير صحيح ونقطتين ناقصة، ومن غير إنذار على السليم', () => {
+	const fakeChild = { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) };
+	const { log, api } = activate({ child_process: fakeChild });
+	const codesOf = (text) => {
+		const document = fakeDocument(api, text, '/ws/معجم.alif');
+		log.handlers.onDidOpen(document);
+		const set = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return set.items.map((item) => item.code.value);
+	};
+
+	// سليم: لازم يطلع صفر تشخيصات
+	const valid = [
+		'س = 5؛ ص = 9',
+		'عدد = 0ث00000011',
+		'حرف = 0س80',
+		'ثماني = 0م17',
+		'اذا س > 1: ارجع 1',
+		'نص = "مرحبا"',
+		"نص = 'مرحبا'",
+		'نص = """سطر\nسطر"""',
+		'# تعليق فيه "نص مفتوح',
+		'اطبع("علامة \\" جوه النص")',
+	];
+	for (const line of valid) {
+		const codes = codesOf(line + '\n');
+		assert.deepEqual(codes, [], 'تشخيص غلط على سطر سليم: ' + line + ' -> ' + codes.join(','));
+	}
+
+	// نص مفتوح في سطر واحد
+	assert.deepEqual(codesOf('س = "غير مكتمل\n'), ['unterminated-string'], 'النص المفتوح مش متنبّه عليه');
+	// نص ثلاثي مفتوح لآخر الملف
+	assert.deepEqual(codesOf('نص = """سطر\nسطر تاني\n'), ['unterminated-string'], 'النص الثلاثي المفتوح مش متنبّه عليه');
+	// أرقام بأنظمة عد غلط، بالبادئات العربية واللاتينية
+	assert.deepEqual(codesOf('س = 0x\n'), ['number-literal'], 'الستعشري الفاضي مش متنبّه عليه');
+	assert.deepEqual(codesOf('س = 0b2\n'), ['number-literal'], 'الثنائي الغلط مش متنبّه عليه');
+	assert.deepEqual(codesOf('س = 0م9\n'), ['number-literal'], 'الثماني الغلط مش متنبّه عليه');
+	// نقطتين ناقصة بعد فاتحة كتلة
+	assert.deepEqual(codesOf('اذا س > 1\n\tاطبع(س)\n'), ['missing-colon'], 'النقطتين الناقصة مش متنبّه عليها');
+	assert.deepEqual(codesOf('دالة أ()\n\tارجع 1\n'), ['missing-colon'], 'النقطتين الناقصة بعد دالة مش متنبّه عليها');
+});
+
+test('قفل طرفية التشغيل بيوقف البرنامج وينضّف الحالة بدل ما تفضل عالقة', async () => {
+	class OpenSocket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) this.onopen();
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	const sockets = [];
+	class RecordingSocket extends OpenSocket {
+		constructor() {
+			super();
+			sockets.push(this);
+		}
+	}
+	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
+		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
+	});
+	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/close.alif', toString: () => 'file:///tmp/close.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اطبع("مرحبا")',
+			save: async () => true,
+		},
+	};
+	const realSocket = globalThis.WebSocket;
+	globalThis.WebSocket = RecordingSocket;
+	try {
+		await command('alif.runCode')();
+	} finally {
+		globalThis.WebSocket = realSocket;
+	}
+	const terminal = log.terminals[0];
+	assert.ok(terminal && terminal.pty, 'مسار المتصفح مفتحش طرفية');
+	const stopItem = log.statusBar.find((item) => item.command === 'alif.stopRun');
+	assert.equal(stopItem.visible, true, 'زر الإيقاف مش ظاهر وقت التشغيل');
+
+	// المستخدم قفل الطرفية بنفسه: الاتصال يتقفل والحالة تتنضّف
+	terminal.dispose();
+	assert.equal(sockets[0].readyState, 3, 'المقبس فضل مفتوح بعد قفل الطرفية، يعني البرنامج بيفضل شغال على السيرفر');
+	assert.equal(stopItem.visible, false, 'زر الإيقاف فضل ظاهر بعد قفل الطرفية');
+
+	// التشغيل اللي بعده بيمشي من غير رسالة «فيه برنامج شغال بالفعل»
+	log.notices.length = 0;
+	globalThis.WebSocket = RecordingSocket;
+	try {
+		await command('alif.runCode')();
+	} finally {
+		globalThis.WebSocket = realSocket;
+	}
+	const stuck = log.notices.find((notice) => /قيد التشغيل بالفعل/.test(String(notice.message)));
+	assert.equal(stuck, undefined, 'التشغيل الجديد اتحجب بحالة عالقة بعد قفل الطرفية');
+	assert.equal(sockets.length, 2, 'التشغيل الجديد ما فتحش اتصال جديد');
+});
+
+test('لصق سطرين من ويندوز في طرفية التشغيل ما يبعتش سطر فاضي بينهم', async () => {
+	class OpenSocket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) this.onopen();
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	const sockets = [];
+	class RecordingSocket extends OpenSocket {
+		constructor() {
+			super();
+			sockets.push(this);
+		}
+	}
+	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
+		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
+	});
+	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/paste.alif', toString: () => 'file:///tmp/paste.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اسم = ادخل("اسمك: ")',
+			save: async () => true,
+		},
+	};
+	const realSocket = globalThis.WebSocket;
+	globalThis.WebSocket = RecordingSocket;
+	try {
+		await command('alif.runCode')();
+	} finally {
+		globalThis.WebSocket = realSocket;
+	}
+	const terminal = log.terminals[0];
+	terminal.pty.handleInput('محمد\r\nسيد\r\n');
+	const inputs = sockets[0].sent.slice(1).map((raw) => JSON.parse(raw)).filter((frame) => frame.type === 'input');
+	assert.deepEqual(
+		inputs.map((frame) => frame.text),
+		['محمد', 'سيد'],
+		'لصق سطرين بـCRLF بعت سطور غلط: ' + JSON.stringify(inputs)
+	);
+});
+
+test('عدد المعاملات: فاصلة أو قوس جوه نص مش معامل، والمعامل المتغير بيسقّط شرط العدد', () => {
+	const { log, api } = activate();
+	const codesFor = (text) => {
+		const document = fakeDocument(api, text, '/tmp/arity.alif');
+		log.handlers.onDidOpen(document);
+		const set = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return set.items.map((item) => item.code.value);
+	};
+
+	// فاصلة جوه نص مش بتقسّم المعاملات
+	assert.deepEqual(
+		codesFor('دالة واحدة(س):\n\tارجع س\nواحدة("أ،ب")\n'),
+		[],
+		'فاصلة جوه نص اتحسبت معامل زيادة'
+	);
+	// قوس جوه نص مش بيلخبط عدّ الأقواس
+	assert.deepEqual(codesFor('دالة واحدة(س):\n\tارجع س\nواحدة(")")\n'), [], 'قوس جوه نص اتسبب في تشخيص');
+	// دالة بمعاملات متغيرة بس: النداء بلا معاملات سليم
+	assert.deepEqual(codesFor('دالة جمع(*اعداد):\n\tارجع 1\nجمع()\n'), [], 'دالة بمعاملات متغيرة اتشخّصت غلط');
+	// معامل متغير مع معامل مطلوب قبله: الناقص بيتشخّص
+	const missing = codesFor('دالة جمع(س، *اعداد):\n\tارجع س\nجمع()\n');
+	assert.equal(missing.filter((code) => code === 'arity').length, 1, 'المعامل المطلوب الناقص ما اتشخّصش');
+	// والنداء بمعامل واحد أو أكتر سليم
+	assert.deepEqual(
+		codesFor('دالة جمع(س، *اعداد):\n\tارجع س\nجمع(1)\nجمع(1، 2، 3)\n'),
+		[],
+		'نداء دالة بمعاملات متغيرة اتشخّص غلط'
+	);
+});
+
+test('مخرج البرنامج بأسطر LF بس بيتعرض مصطف في طرفية التشغيل', async () => {
+	class OpenSocket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) this.onopen();
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	const sockets = [];
+	class RecordingSocket extends OpenSocket {
+		constructor() {
+			super();
+			sockets.push(this);
+		}
+	}
+	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
+		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
+	});
+	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/lf.alif', toString: () => 'file:///tmp/lf.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اطبع("أ")',
+			save: async () => true,
+		},
+	};
+	const realSocket = globalThis.WebSocket;
+	globalThis.WebSocket = RecordingSocket;
+	try {
+		await command('alif.runCode')();
+	} finally {
+		globalThis.WebSocket = realSocket;
+	}
+	const terminal = log.terminals[0];
+	// السيرفر بيبعت أسطر بـ\n بس: لازم تنزل مصطفة، مش سطر مع كل سطر
+	sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'أ\nب\n' }) });
+	const written = terminal.written.join('');
+	assert.ok(written.includes('أ\r\nب\r\n'), 'أسطر LF اتعرضت غلط في الطرفية: ' + JSON.stringify(written));
+});
+
+test('ترتيب الإكمال: رموز المستخدم، ثم المقتطف المطابق تمامًا، ثم كلمة اللغة', () => {
+	const { log, api } = activate();
+	const text = ['جوه_النطاق = 1', 'ارجع'].join('\n');
+	const document = fakeDocument(api, text);
+	const items = providerOf(log, 'completion').provideCompletionItems(document, new api.Position(1, 4));
+	const indexOf = (label, kind) => items.findIndex((item) => String(item.label) === label && (kind === undefined || item.kind === kind));
+	const snippet = indexOf('ارجع', api.CompletionItemKind.Snippet);
+	const keyword = indexOf('ارجع', api.CompletionItemKind.Keyword);
+	const userSymbol = indexOf('جوه_النطاق');
+	assert.ok(snippet !== -1, 'مفيش مقتطف اسمه «ارجع»');
+	assert.ok(keyword !== -1, 'مفيش كلمة لغة اسمها «ارجع»');
+	assert.ok(userSymbol !== -1, 'رمز المستخدم مش في الإكمال');
+	assert.ok(userSymbol < snippet, 'رمز المستخدم مش قبل المقتطف');
+	assert.ok(snippet < keyword, 'المقتطف المطابق تمامًا مش قبل كلمة اللغة');
+	// المقتطف بيحط نص جاهز، مش الكلمة بس
+	const snippetItem = items[snippet];
+	assert.ok(snippetItem.insertText && String(snippetItem.insertText.value || '').includes('ارجع'), 'المقتطف مش بيحط جسم جاهز');
+});
+
+test('فحص الأنواع: نص مع طرح أو قسمة أو باقٍ، وبلا إنذار على التكرار والنص المتغير', () => {
+	const { log, api } = activate();
+	const codesFor = (text) => {
+		const document = fakeDocument(api, text, '/tmp/types.alif');
+		log.handlers.onDidOpen(document);
+		const set = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return set.items.map((item) => item.code.value);
+	};
+
+	// نص ثابت مع عامل ممنوع على النص
+	assert.deepEqual(codesFor('ص = "نص" - 1\n'), ['string-type'], 'طرح نص ثابت ما اتشخّصش');
+	// اسم مربوط بنص مرة واحدة، وبعده قسمة
+	assert.deepEqual(codesFor('س = "نص"\nص = س / 2\n'), ['string-type'], 'قسمة اسم نصي ما اتشخّصتش');
+	assert.deepEqual(codesFor('س = "نص"\nص = س % 2\n'), ['string-type'], 'باقي اسم نصي ما اتشخّصش');
+
+	// ألف بتسمح بضرب النص في رقم للتكرار: مفيش تشخيص
+	assert.deepEqual(codesFor('س = "نص"\nص = س * 3\n'), [], 'ضرب النص اتشخّص غلط');
+	assert.deepEqual(codesFor('س = "نص"\nص = "أ" + س\n'), [], 'جمع النص اتشخّص غلط');
+	assert.deepEqual(codesFor('الشريط = "█" * (40 - 3)\n'), [], 'نص متكرر اتشخّص غلط');
+	// قائمة فيها سلاش كنص مش قسمة
+	assert.deepEqual(codesFor('مسارات = ["\\\\", "/"]\n'), [], 'سلاش جوه نص اتشخّص كقسمة');
+	// الاسم اللي بيتغير بعدين مش افتراض صريح
+	assert.deepEqual(codesFor('س = "نص"\nس = 5\nص = س - 1\n'), [], 'اسم اتغير اتشخّص غلط');
+	// معامل دالة مش افتراض صريح
+	assert.deepEqual(codesFor('دالة أ(س):\n\tارجع س - 1\n'), [], 'معامل دالة اتشخّص غلط');
+});
+
+test('الأنواع داخل نص متعدد الأسطر لا تُنبَّه، والرقم غير الصحيح بعد أول رقم يُنبَّه', () => {
+	const { log, api } = activate();
+	const codesFor = (text) => {
+		const document = fakeDocument(api, text, '/tmp/edge.alif');
+		log.handlers.onDidOpen(document);
+		const set = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return set.items.map((item) => item.code.value);
+	};
+
+	// سطر جوه نص ثلاثي مش كود، فما ينفعش يتنبّه عليه
+	assert.deepEqual(codesFor('نص = """\n"أ" - 1\n"""\n'), [], 'سطر جوه نص متعدد الأسطر اتعامل ككود');
+	// رقم بنظام عد غلط بعد أول خانة
+	assert.deepEqual(codesFor('س = 0b102\n'), ['number-literal'], 'الثنائي الغلط بعد أول رقم ما اتشخّصش');
+	assert.deepEqual(codesFor('س = 0x1G\n'), ['number-literal'], 'الستعشري الغلط بعد أول رقم ما اتشخّصش');
+	assert.deepEqual(codesFor('س = 0م189\n'), ['number-literal'], 'الثماني الغلط بعد أول رقم ما اتشخّصش');
+	// والسليم ما يتنبّهش عليه
+	assert.deepEqual(codesFor('س = 0b1010\nص = 0xFF\nع = 0م17\n'), [], 'أرقام سليمة اتشخّصت غلط');
+});
+
+test('المقتطفات: الاسم والبادئة يفتحوا الاقتراح، والنقطتين المكتوبة ما تتكررش', () => {
+	const { log, api } = activate();
+	const text = ['اذا:', ''].join('\n');
+	const document = fakeDocument(api, text);
+	const position = new api.Position(0, 3);
+	const items = providerOf(log, 'completion').provideCompletionItems(document, position);
+	const snippets = items.filter((item) => item.kind === api.CompletionItemKind.Snippet);
+	assert.ok(snippets.length > 0, 'مفيش مقتطفات في الإكمال');
+
+	// كل مقتطف بيتلقط بالاسم وبالبادئة
+	const fn = snippets.find((item) => String(item.label) === 'إنشاء دالة');
+	assert.ok(fn, 'مقتطف إنشاء دالة مش موجود');
+	assert.ok(String(fn.filterText).includes('إنشاء دالة'), 'البحث بالاسم مش شغال');
+	assert.ok(String(fn.filterText).includes('دالة'), 'البحث بالبادئة مش شغال');
+
+	// المستخدم كتب النقطتين بنفسه: المقتطف لازم ياخدها في النطاق بدل ما تطلع مرتين
+	const conditional = snippets.find((item) => String(item.label) === 'حالة شرطية');
+	assert.ok(conditional, 'مقتطف الحالة الشرطية مش موجود');
+	assert.ok(conditional.range, 'المقتطف مش بيمد نطاقه على النقطتين المكتوبة');
+	assert.equal(conditional.range.end.character, 4, 'النطاق مش شامل النقطتين');
+});
+
+test('المؤشر بعد النقطتين مباشرة: المقتطف يستبدل النقطتين ولا يتركهما مكررتين', () => {
+	const { log, api } = activate();
+	const text = 'اذا:';
+	const document = fakeDocument(api, text);
+	// المؤشر بعد النقطتين نفسها
+	const items = providerOf(log, 'completion').provideCompletionItems(document, new api.Position(0, 4));
+	const conditional = items.find((item) => item.kind === api.CompletionItemKind.Snippet && String(item.label) === 'حالة شرطية');
+	assert.ok(conditional, 'مقتطف الحالة الشرطية مش موجود');
+	assert.ok(conditional.range, 'المقتطف مش بيمد نطاقه على النقطتين والمؤشر بعدهما');
+	assert.equal(conditional.range.start.character, 0, 'بداية النطاق غلط');
+	assert.equal(conditional.range.end.character, 4, 'نهاية النطاق لازم تشمل النقطتين');
+
+	// ومحاكاة الاستبدال الفعلي: الناتج كامل، بالنقطتين مرة واحدة وبجسم المقتطف
+	const body = String(conditional.insertText.value || '');
+	assert.ok(body.trim().length > 0, 'جسم المقتطف فاضي');
+	assert.ok(body.split('\n')[0].trim().endsWith(':'), 'جسم المقتطف مش سطر بلوك');
+	const start = conditional.range.start.character;
+	const end = conditional.range.end.character;
+	const applied = text.slice(0, start) + body + text.slice(end);
+	assert.equal(applied, body, 'الناتج مش هو جسم المقتطف: ' + JSON.stringify(applied));
+	assert.equal((applied.match(/:/g) || []).length, (body.match(/:/g) || []).length, 'في نقطتين زيادة في الناتج');
+
+	// قاموس أو نص فيه نقطتين: المقتطف ما ياكلهمش
+	const dict = fakeDocument(api, 'س = {"مفتاح": 1}', '/tmp/dict.alif');
+	const dictItems = providerOf(log, 'completion').provideCompletionItems(dict, new api.Position(0, 11));
+	const dictSnippet = dictItems.find((item) => item.kind === api.CompletionItemKind.Snippet && item.range);
+	assert.equal(dictSnippet, undefined, 'مقتطف بلوك مد نطاقه على مفتاح قاموس');
+
+	const insideString = fakeDocument(api, 'س = "اذا:"', '/tmp/str.alif');
+	const strItems = providerOf(log, 'completion').provideCompletionItems(insideString, new api.Position(0, 9));
+	const strSnippet = strItems.find((item) => item.kind === api.CompletionItemKind.Snippet && item.range);
+	assert.equal(strSnippet, undefined, 'مقتطف بلوك مد نطاقه على نص');
+});
+
+test('حواف من المراجعة: هروب داخل النص الثلاثي، طرح بلا مسافة، وCRLF على استدعاءين', () => {
+	const { log, api } = activate();
+	const codesFor = (text) => {
+		const document = fakeDocument(api, text, '/tmp/edges.alif');
+		log.handlers.onDidOpen(document);
+		const set = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return set.items.map((item) => item.code.value);
+	};
+
+	// نص ثلاثي جواه علامة تنصيص ثلاثية مهرّبة: لسه نص، ما ينفعش يتقفل ولا يتنبّه على اللي بعده
+	assert.deepEqual(codesFor('ن = """\n\\"\\"\\"\n"أ" - 1\n"""\n'), [], 'الهروب داخل النص الثلاثي اتفهم كإغلاق');
+	// طرح بلا مسافة بعد العامل
+	assert.deepEqual(codesFor('س = "نص"\nص = س -1\n'), ['string-type'], 'الطرح بلا مسافة ما اتشخّصش');
+	// إسناد مركّب مش عملية طرح
+	assert.deepEqual(codesFor('س = "نص"\nس -= 1\n'), [], 'الإسناد المركب اتفهم كطرح');
+	// طرح جوه شرط فيه == على نفس السطر
+	assert.deepEqual(codesFor('س = "نص"\nاذا س - 1 == 0:\n\tاطبع(1)\n'), ['string-type'], 'الطرح جوه شرط فيه == اتخطى');
+});
+
+test('CRLF مقسوم على استدعاءين في طرفية التشغيل ما يبعتش سطرًا فاضيًا', async () => {
+	class OpenSocket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) this.onopen();
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	const sockets = [];
+	class RecordingSocket extends OpenSocket {
+		constructor() {
+			super();
+			sockets.push(this);
+		}
+	}
+	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
+		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
+	});
+	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/split.alif', toString: () => 'file:///tmp/split.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اسم = ادخل("اسمك: ")',
+			save: async () => true,
+		},
+	};
+	const realSocket = globalThis.WebSocket;
+	globalThis.WebSocket = RecordingSocket;
+	try {
+		await command('alif.runCode')();
+	} finally {
+		globalThis.WebSocket = realSocket;
+	}
+	const terminal = log.terminals[0];
+	terminal.pty.handleInput('محمد\r');
+	terminal.pty.handleInput('\n');
+	terminal.pty.handleInput('سيد\r\n');
+	const inputs = sockets[0].sent.slice(1).map((raw) => JSON.parse(raw)).filter((frame) => frame.type === 'input');
+	assert.deepEqual(
+		inputs.map((frame) => frame.text),
+		['محمد', 'سيد'],
+		'CRLF المقسوم على استدعاءين بعت سطور غلط: ' + JSON.stringify(inputs)
+	);
 });

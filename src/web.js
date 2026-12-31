@@ -4009,10 +4009,12 @@ let runGeneration = 0;
 
 const ERROR_MARK = '\u2716 ';
 const ECHO_LINE = /^\s*-{3,}\s*$/;
+const INPUT_GUARD = 'ادخل';
 
-// التشغيل في المتصفح في طرفية حقيقية: بتقبل الإدخال وبها Ctrl+C
+// التشغيل في طرفية حقيقية لما المحرر يدعمها، وإلا لوحة مخرجات: المخرج ما يضيعش أبدًا
 let runTerminal = null;
 let runPty = null;
+let runChannel = null;
 let runInput = '';
 let closingRunTerminal = false;
 let runTerminalWatcher = null;
@@ -4021,6 +4023,8 @@ function writeRun(text) {
 	if (runPty) {
 		// طرفية VS Code محتاجة \r\n: السطر اللي بيجي بـ\n لوحده بينزل سطر مع كل سطر
 		runPty.write(String(text).replace(/\r?\n/g, '\r\n'));
+	} else if (runChannel) {
+		runChannel.append(String(text));
 	}
 }
 
@@ -4030,16 +4034,20 @@ function runOutput() {
 		appendLine: (text) => writeRun(String(text) + '\r\n'),
 		error: (text) => writeRun(ERROR_MARK + String(text) + '\r\n'),
 		clear: () => {},
-		show: () => {
-			if (runTerminal && runTerminal.show) {
-				runTerminal.show();
-			}
-		},
-		dispose: () => disposeRunTerminal()
+		show: () => showRunView(),
+		dispose: () => disposeRunView()
 	};
 }
 
-function disposeRunTerminal() {
+function showRunView() {
+	if (runTerminal && runTerminal.show) {
+		runTerminal.show();
+	} else if (runChannel && runChannel.show) {
+		runChannel.show(true);
+	}
+}
+
+function disposeRunView() {
 	runInput = '';
 	runPty = null;
 	if (runTerminal) {
@@ -4048,6 +4056,36 @@ function disposeRunTerminal() {
 		if (terminal.dispose) {
 			terminal.dispose();
 		}
+	}
+	if (runChannel) {
+		const channel = runChannel;
+		runChannel = null;
+		if (channel.dispose) {
+			channel.dispose();
+		}
+	}
+}
+
+// الإعداد بيرجّع السلوك القديم (لوحة المخرجات) لو المستخدم عايزه
+function runInTerminalEnabled() {
+	return vscode.workspace.getConfiguration('alif').get('runInTerminal', false) === true;
+}
+
+function openRunView() {
+	disposeRunView();
+	if (runInTerminalEnabled() && openRunTerminal()) {
+		return;
+	}
+	openRunChannel();
+}
+
+function openRunChannel() {
+	if (!runChannel && vscode.window.createOutputChannel) {
+		runChannel = vscode.window.createOutputChannel('الف');
+	}
+	if (!runChannel) {
+		// مفيش طرفية ولا لوحة: نبلّغ بدل ما يضيع المخرج في صمت
+		vscode.window.showErrorMessage('تعذّر فتح لوحة مخرجات التشغيل في هذا المحرر.');
 	}
 }
 
@@ -4059,7 +4097,7 @@ function handleRunTerminalClosed() {
 	}
 	closingRunTerminal = true;
 	try {
-		disposeRunTerminal();
+		disposeRunView();
 		if (playgroundBusy) {
 			runGeneration += 1;
 			closePlayground();
@@ -4071,8 +4109,11 @@ function handleRunTerminalClosed() {
 }
 
 function openRunTerminal() {
-	if (runTerminal || !vscode.window.createTerminal) {
-		return;
+	if (runTerminal) {
+		return true;
+	}
+	if (!vscode.window.createTerminal || typeof vscode.EventEmitter !== 'function') {
+		return false;
 	}
 	const writeEmitter = new vscode.EventEmitter();
 	const closeEmitter = new vscode.EventEmitter();
@@ -4083,8 +4124,20 @@ function openRunTerminal() {
 		close: () => handleRunTerminalClosed(),
 		handleInput: (data) => handleRunInput(data)
 	};
+	try {
+		runTerminal = vscode.window.createTerminal({ name: 'الف', pty: pty });
+	} catch (error) {
+		// مضيف إضافة الويب بيرمي NotSupportedError من غير remote: نكمل على لوحة المخرجات
+		if (writeEmitter.dispose) {
+			writeEmitter.dispose();
+		}
+		if (closeEmitter.dispose) {
+			closeEmitter.dispose();
+		}
+		runTerminal = null;
+		return false;
+	}
 	runPty = { write: (text) => writeEmitter.fire(String(text)) };
-	runTerminal = vscode.window.createTerminal({ name: 'الف', pty: pty });
 	if (!runTerminalWatcher && vscode.window.onDidCloseTerminal) {
 		runTerminalWatcher = vscode.window.onDidCloseTerminal((closed) => {
 			if (closed && closed === runTerminal) {
@@ -4095,12 +4148,38 @@ function openRunTerminal() {
 	if (runTerminal.show) {
 		runTerminal.show();
 	}
+	return true;
 }
 
 function sendRunInput(text) {
 	if (playgroundSocket && playgroundSocket.readyState === 1) {
 		playgroundSocket.send(JSON.stringify({ type: 'input', text: text }));
 	}
+}
+
+let askingInput = false;
+
+// لوحة المخرجات مالهاش إدخال: بنسأل سطر واحد في صندوق إدخال لما البرنامج يطلب
+function askForInput() {
+	if (askingInput) {
+		return;
+	}
+	askingInput = true;
+	const generation = runGeneration;
+	vscode.window
+		.showInputBox({ prompt: 'البرنامج بانتظار إدخال', placeHolder: 'اكتب سطرًا واحدًا' })
+		.then(
+			(value) => {
+				askingInput = false;
+				// تشغيل جديد بدأ والصندوق لسه مفتوح: الإدخال مش بتاعه
+				if (generation === runGeneration) {
+					sendRunInput(value == null ? '' : value);
+				}
+			},
+			() => {
+				askingInput = false;
+			}
+		);
 }
 
 let lastInputWasCR = false;
@@ -4280,7 +4359,7 @@ function stopRun() {
 	if (!playgroundBusy) {
 		// حالة عالقة: ننضّفها بدل ما نحجب التشغيل لحد ما المستخدم يعيد تحميل المحرر
 		closePlayground();
-		disposeRunTerminal();
+		disposeRunView();
 		setRunning(false);
 		vscode.window.showInformationMessage('لا يوجد برنامج قيد التشغيل الآن. نُظّفت حالة التشغيل العالقة.');
 		return;
@@ -4322,7 +4401,7 @@ function stripEcho(text) {
 	return lines.filter((line) => !ECHO_LINE.test(line.replace(/\r?\n$/, ''))).join('');
 }
 
-function handleFrame(raw, editor, output) {
+function handleFrame(raw, editor, output, source) {
 	let frame;
 	try {
 		frame = JSON.parse(raw);
@@ -4335,6 +4414,10 @@ function handleFrame(raw, editor, output) {
 		const clean = stripEcho(text);
 		if (clean) {
 			output.append(clean);
+		}
+		// ادخل() بييجي كإطار output من غير سطر جديد، ولوحة المخرجات مالهاش إدخال فبنسأل
+		if (!runPty && text && !/\n$/.test(text) && source.indexOf(INPUT_GUARD) !== -1) {
+			askForInput();
 		}
 		return;
 	}
@@ -4354,8 +4437,7 @@ async function runInBrowser(editor) {
 		vscode.window.showInformationMessage('هناك برنامج قيد التشغيل بالفعل. اضغط «إيقاف» في شريط الحالة أو Ctrl+C في الطرفية.');
 		return;
 	}
-	disposeRunTerminal();
-	openRunTerminal();
+	openRunView();
 	const output = runOutput();
 	output.show();
 	setRunning(true);
@@ -4384,7 +4466,7 @@ async function runInBrowser(editor) {
 	}
 	const socket = playgroundSocket;
 	const source = editor.document.getText();
-	socket.onmessage = (event) => handleFrame(event.data, editor, output);
+	socket.onmessage = (event) => handleFrame(event.data, editor, output, source);
 	socket.onclose = () => {
 		playgroundSocket = null;
 		if (playgroundBusy) {
@@ -4686,6 +4768,7 @@ function activate(context) {
 
 function deactivate() {
 	closePlayground();
+	disposeRunView();
 	if (terminal) {
 		terminal.dispose();
 		terminal = null;

@@ -3,7 +3,7 @@
   "displayName": "ألف: لغة البرمجة العربية",
   "description": "دعم لغة ألف في VS Code: تلوين الشفرة، وشرح الكلمات عند المرور، وإكمال تلقائي، ومساعدة التوقيع، وتنسيق، وتشخيصات، ومقاطع كود، وثيم ليلي، وأيقونات ملفات، ومعاينة من اليمين لليسار.",
   "publisher": "skepr",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "license": "MIT",
   "icon": "imgs/icon.png",
   "homepage": "https://aliflang.org",
@@ -179,6 +179,11 @@
           "default": "alif",
           "scope": "machine-overridable",
           "markdownDescription": "مسار مفسّر الف. القيمة الافتراضية `alif` تعني أنه موجود في `PATH`. يُستخدم في أمر \"تشغيل الملف\" على سطح المكتب فقط."
+        },
+        "alif.runInTerminal": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "تشغيل البرنامج في طرفية تقبل الإدخال بدل لوحة «الف»، في التشغيل عبر سيرفر التشغيل فقط. وإذا لم يدعم المحرر الطرفية، يعرض المخرج في اللوحة تلقائيًا."
         },
         "alif.inlayHints.parameterNames": {
           "type": "boolean",

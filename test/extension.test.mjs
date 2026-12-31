@@ -279,7 +279,7 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	await command('alif.runCode')();
 	assert.equal(log.terminals.length, 2, 'الإضافة شغّلت كود في مجلد مش موثوق');
 	assert.equal(log.terminals[1].sent.length, sentBefore, 'أمر اتزرع في التيرمنال في مجلد مش موثوق');
-	assert.match(log.notices.at(-1).message, /مش موثوق/, 'مفيش تحذير في مجلد مش موثوق');
+	assert.match(log.notices.at(-1).message, /غير موثوق/, 'مفيش تحذير في مجلد مش موثوق');
 
 	// نسخة VS Code أقدم من 1.56: مفيش `workspace.isTrusted`، فتتعتبر غير موثوقة (مش العكس)
 	api.workspace.isTrusted = undefined;
@@ -404,11 +404,11 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 	const problemMessages = problemSet.items.map((item) => item.message);
 	assert.equal(problemMessages.length, 4, 'عدد التشخيصات الأوسع مش متوقع: ' + problemMessages.join(' | '));
 	assert.ok(
-		problemMessages.some((message) => message.includes('"وقت"') && message.includes('مش مستخدم')),
+		problemMessages.some((message) => message.includes('"وقت"') && message.includes('غير مستخدم')),
 		'الاستيراد غير المستخدم مش متبلّغ عنه'
 	);
 	assert.ok(
-		problemMessages.some((message) => message.includes('"أهلا"') && message.includes('سطر 3')),
+		problemMessages.some((message) => message.includes('"أهلا"') && message.includes('السطر 3')),
 		'التعريف المكرر مش متبلّغ عنه'
 	);
 	assert.ok(
@@ -565,6 +565,32 @@ test('الـsnippets سليمة', () => {
 	assert.ok(fn, 'مفيش snippet لإنشاء دالة');
 	assert.equal(fn.body[0], 'دالة ${1:اسم_الدالة}(${2}):', 'سطر تعريف الدالة مش بالنمط المطلوب');
 	assert.match(fn.body[1] || '', /^\t/, 'جسم الدالة مش في سطر جديد بمسافة بادئة');
+});
+
+test('نصوص الواجهة بالفصحى من غير كلمات عامية', () => {
+	// الكلمات دي بتتسرّب من العامية لنص المستخدم بيشوفه؛ تعليقات الكود مستثناة لأنها مش نص واجهة
+	const dialect = ['مش', 'اللي', 'بتاع', 'عشان', 'كده', 'جواه', 'فاضي', 'شئ', 'مفيش', 'دلوقتي', 'ازاي', 'لسه', 'يعني', 'تاني', 'زي '];
+	const hasWord = (text, word) => new RegExp('(^|[^\\u0600-\\u06FF])' + word + '($|[^\\u0600-\\u06FF])').test(text);
+
+	const display = [
+		pkg.displayName,
+		pkg.description,
+		pkg.capabilities.untrustedWorkspaces.description,
+		...contributes.commands.map((command) => command.title),
+		...Object.values(contributes.configuration.properties).map((property) => property.markdownDescription),
+	];
+	const snippets = JSON.parse(read(contributes.snippets[0].path));
+	for (const [name, snippet] of Object.entries(snippets)) {
+		display.push(name, snippet.description);
+	}
+	const code = SOURCE.split('\n').filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join('\n');
+
+	for (const word of dialect) {
+		for (const text of display) {
+			assert.ok(!hasWord(text, word), 'نص واجهة فيه كلمة عامية «' + word + '»: ' + text);
+		}
+		assert.ok(!hasWord(code, word), 'كود الإضافة فيه كلمة عامية في نص بيظهر للمستخدم: «' + word + '»');
+	}
 });
 
 test('الثيم فيه ألوان صالحة', () => {
@@ -1886,7 +1912,7 @@ test('شيل الاستيراد بيمسح الاستيراد المقسم عل�
 
 	const split = fakeDocument(api, files['/ws/مقسم.alif'], '/ws/مقسم.alif');
 	const splitActions = await codeActions.provideCodeActions(split, new api.Range(1, 0, 1, 3));
-	const removal = splitActions.find((action) => String(action.title).includes('شيل الاستيراد'));
+	const removal = splitActions.find((action) => String(action.title).includes('احذف الاستيراد'));
 	assert.ok(removal, 'مفيش إجراء شيل للاستيراد المقسم');
 	const deleted = removal.edit.edits.find((item) => item.deleted);
 	assert.equal(deleted.range.start.line, 0, 'المسح مش بيبدأ من أول سطر الاستيراد');
@@ -1913,7 +1939,7 @@ test('شيل الاستيراد بيمسح سطر الرياضيات بالظب�
 	const { log, api } = activate({ child_process: fakeChild }, (vscodeApi) => fakeWorkspace(vscodeApi, files));
 	const document = fakeDocument(api, text, '/ws/استيرادات.alif');
 	const actions = await providerOf(log, 'codeActions').provideCodeActions(document, new api.Range(0, 0, 0, 0));
-	const removals = actions.filter((action) => String(action.title).includes('شيل الاستيراد'));
+	const removals = actions.filter((action) => String(action.title).includes('احذف الاستيراد'));
 	assert.equal(removals.length, 1, 'عدد إجراءات شيل الاستيراد غلط: ' + removals.map((a) => a.title).join(' | '));
 	assert.ok(String(removals[0].title).includes('الرياضيات'), 'الإجراء اتوجه للاستيراد الغلط');
 	const deleted = removals[0].edit.edits.find((item) => item.deleted);

@@ -907,10 +907,19 @@ function registerWordCompletion() {
 			let colonIndex = -1;
 			if (position) {
 				const line = document.lineAt(position.line).text;
+				let candidate = -1;
 				if (line.charAt(position.character) === ':') {
-					colonIndex = position.character;
+					candidate = position.character;
 				} else if (line.charAt(position.character - 1) === ':') {
-					colonIndex = position.character - 1;
+					candidate = position.character - 1;
+				}
+				// النقطتين دي بتاعة فاتحة كتلة بس: آخر حاجة في السطر، والسطر يبدأ بكلمة فاتحة.
+				// كده ما ناكلش مفتاح قاموس ولا حاجة جوه نص
+				if (candidate !== -1 && !/[^\s]/.test(line.slice(candidate + 1))) {
+					const beforeColon = line.slice(0, candidate).trim();
+					if (startsWithKeyword(beforeColon, BLOCK_OPENERS)) {
+						colonIndex = candidate;
+					}
 				}
 			}
 			const definitions = documentDefinitions(lines);

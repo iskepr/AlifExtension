@@ -2972,3 +2972,43 @@ test('لوحة المخرجات: ادخل() بيسأل في صندوق إدخا�
 		host.restore();
 	}
 });
+
+test('لا طرفية ولا لوحة مخرجات: رسالة خطأ صريحة والتشغيل ما بيبدأش', async () => {
+	const host = webRunHost((api, log) => {
+		log.configuration = { runInTerminal: true };
+		api.window.createTerminal = () => {
+			throw new Error('Not supported');
+		};
+		api.window.createOutputChannel = undefined;
+	});
+	try {
+		await assert.doesNotReject(host.run(), 'أمر التشغيل رمى خطأ من غير أي واجهة مخرجات');
+		const error = host.log.notices.filter((notice) => notice.kind === 'error').pop();
+		assert.ok(error, 'مفيش رسالة خطأ لما تعذّر فتح أي واجهة مخرجات');
+		assert.match(error.message, /لوحة مخرجات/, 'رسالة الخطأ مش بتوضّح إن اللوحة ما اتفتحتش');
+		assert.equal(host.sockets.length, 0, 'التشغيل بدأ من غير واجهة يعرض فيها المخرج');
+	} finally {
+		host.restore();
+	}
+});
+
+test('طلبان إدخال متتاليان بيفتحوا صندوقًا واحدًا', async () => {
+	let prompts = 0;
+	const host = webRunHost((api, log) => {
+		log.configuration = { runInTerminal: false };
+		api.window.showInputBox = (options) => {
+			prompts += 1;
+			return new Promise((resolve) => setTimeout(() => resolve('محمد'), 20));
+		};
+	});
+	try {
+		host.api.window.activeTextEditor.document.getText = () => 'اسم = ادخل("اسمك: ")';
+		await host.run();
+		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'اسمك: ' }) });
+		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'ثم: ' }) });
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		assert.equal(prompts, 1, 'اتفتح أكتر من صندوق إدخال لطلب واحد');
+	} finally {
+		host.restore();
+	}
+});

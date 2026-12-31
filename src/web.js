@@ -902,6 +902,15 @@ function registerWordCompletion() {
 			const lines = document.getText().split(/\r?\n/);
 			const typedRange = position && document.getWordRangeAtPosition ? document.getWordRangeAtPosition(position, WORD_AT_POSITION) : null;
 			const typed = typedRange ? document.getText(typedRange) : '';
+			// لو المستخدم كتب النقطتين بنفسه، المقتطف اللي بيكمّل سطر بلوك لازم ياكلها
+			// بدل ما يطلع نقطتين ورا بعض
+			let colonAfterWord = false;
+			if (typedRange && typedRange.end) {
+				const after = document.getText(
+					new vscode.Range(typedRange.end, new vscode.Position(typedRange.end.line, typedRange.end.character + 1))
+				);
+				colonAfterWord = after === ':';
+			}
 			const definitions = documentDefinitions(lines);
 			const scope = enclosingScope(lines, position ? position.line : 0);
 			const inScope = (name) =>
@@ -939,7 +948,12 @@ function registerWordCompletion() {
 				if (snippet.description) {
 					item.documentation = new vscode.MarkdownString(snippet.description);
 				}
-				item.filterText = snippet.prefix;
+				// الاسم والبادئة الاتنين يفتحوا المقتطف، وإلا اللي بيكتب جزء من الاسم ما يشوفهوش
+				item.filterText = name + ' ' + snippet.prefix;
+				const firstLine = body.split('\n')[0].trim();
+				if (colonAfterWord && typedRange && firstLine.endsWith(':')) {
+					item.range = new vscode.Range(typedRange.start, new vscode.Position(typedRange.end.line, typedRange.end.character + 1));
+				}
 				// المقتطف اللي اسمه هو الكلمة المكتوبة بالظبط بيجي قبل كلمة اللغة
 				const score = name === typed ? SNIPPET_EXACT_SCORE : SNIPPET_SCORE;
 				ranked.push({ item, score: score + projectUsageOf(name) });
@@ -3189,16 +3203,29 @@ function literalDiagnostics(lines) {
 }
 
 function numberDiagnostics(masked, line, diagnostics) {
-	// بادئات الأنظمة في ألف عربية ولاتينية: س/x للستعشري، ث/b للثنائي، م/o للثماني
+	// بادئات الأنظمة في ألف عربية ولاتينية: س/x للستعشري، ث/b للثنائي، م/o للثماني.
+	// بنفحص كل خانات الرقم، مش أول خانة بس، لأن 0b102 خطأ زي 0b2 بالظبط
 	const rules = [
-		{ pattern: /(^|[^\w\u0600-\u06FF])0[xX\u0633](?![0-9a-fA-F_])/, message: 'رقم ستعشري غير صحيح' },
-		{ pattern: /(^|[^\w\u0600-\u06FF])0[bB\u062B](?![01_])/, message: 'رقم ثنائي غير صحيح' },
-		{ pattern: /(^|[^\w\u0600-\u06FF])0[oO\u0645](?![0-7_])/, message: 'رقم ثماني غير صحيح' }
+		{ prefixes: ['x', 'X', '\u0633'], digits: /[0-9a-fA-F_]/, message: 'رقم ستعشري غير صحيح' },
+		{ prefixes: ['b', 'B', '\u062B'], digits: /[01_]/, message: 'رقم ثنائي غير صحيح' },
+		{ prefixes: ['o', 'O', '\u0645'], digits: /[0-7_]/, message: 'رقم ثماني غير صحيح' }
 	];
 	for (const rule of rules) {
-		const found = rule.pattern.exec(masked);
-		if (found) {
-			diagnostics.push(diagnosticAt(line, found.index, found.index + found[0].length, rule.message, 'number-literal'));
+		for (const prefix of rule.prefixes) {
+			const pattern = new RegExp('(^|[^\\w\\u0600-\\u06FF])0' + prefix + '([0-9A-Za-z_\\u0600-\\u06FF]*)', 'g');
+			let found;
+			while ((found = pattern.exec(masked)) !== null) {
+				const digits = found[2];
+				// المحلل اللغوي في ألف بيتخطى الحروف العربية جوه الرقم (أرقام عربية وبادئات عربية)،
+				// فما نحكمش عليها هنا؛ الحكم على الخانات اللاتينية بس
+				const valid =
+					digits.length > 0 &&
+					digits.split('').every((ch) => rule.digits.test(ch) || /[\u0600-\u06FF]/.test(ch));
+				if (!valid) {
+					const start = found.index + found[1].length;
+					diagnostics.push(diagnosticAt(line, start, start + 2 + digits.length, rule.message, 'number-literal'));
+				}
+			}
 		}
 	}
 }
@@ -3292,8 +3319,60 @@ function blockedStringOperations(line) {
 	return hits;
 }
 
+// أسطر جوه نص ثلاثي: مش كود، فما ينفعش أي فحص سطري يحكم عليها
+function multilineStringLines(lines) {
+	const inside = new Set();
+	let quote = null;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		if (quote) {
+			inside.add(i);
+			if (line.indexOf(quote) !== -1) {
+				quote = null;
+			}
+			continue;
+		}
+		let j = 0;
+		while (j < line.length) {
+			const ch = line.charAt(j);
+			if (ch === '#') {
+				break;
+			}
+			const triple = line.slice(j, j + 3);
+			if (triple === '"""' || triple === "'''") {
+				const rest = line.indexOf(triple, j + 3);
+				if (rest === -1) {
+					quote = triple;
+					inside.add(i);
+					break;
+				}
+				j = rest + 3;
+				continue;
+			}
+			if (ch === '"' || ch === "'") {
+				j++;
+				while (j < line.length) {
+					if (line.charAt(j) === '\\') {
+						j += 2;
+						continue;
+					}
+					if (line.charAt(j) === ch) {
+						j++;
+						break;
+					}
+					j++;
+				}
+				continue;
+			}
+			j++;
+		}
+	}
+	return inside;
+}
+
 function typeDiagnostics(lines, code) {
 	const diagnostics = [];
+	const insideString = multilineStringLines(lines);
 	const assignments = new Map();
 	const params = new Set();
 	for (let i = 0; i < code.length; i++) {
@@ -3331,7 +3410,7 @@ function typeDiagnostics(lines, code) {
 
 	for (let i = 0; i < code.length; i++) {
 		const masked = code[i];
-		if (!masked.trim() || masked.trim().startsWith('#')) {
+		if (!masked.trim() || masked.trim().startsWith('#') || insideString.has(i)) {
 			continue;
 		}
 		// نص ثابت جنبه عامل ممنوع: "نص" - 1

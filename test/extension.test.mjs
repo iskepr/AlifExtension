@@ -597,9 +597,16 @@ test('الـsnippets سليمة', () => {
 
 test('نصوص الواجهة بالفصحى من غير كلمات عامية', () => {
 	// الكلمات دي بتتسرّب من العامية لنص المستخدم بيشوفه؛ تعليقات الكود مستثناة لأنها مش نص واجهة
-	const dialect = ['مش', 'اللي', 'بتاع', 'عشان', 'كده', 'جواه', 'فاضي', 'شئ', 'مفيش', 'دلوقتي', 'ازاي', 'لسه', 'يعني', 'تاني', 'زي '];
+	const dialect = ['مش', 'اللي', 'بتاع', 'عشان', 'كده', 'جواه', 'فاضي', 'شئ', 'مفيش', 'دلوقتي', 'ازاي', 'لسه', 'يعني', 'تاني', 'زي'];
 	const escaped = (word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	const hasWord = (text, word) => new RegExp('(^|[^\\u0600-\\u06FF])' + escaped(word) + '($|[^\\u0600-\\u06FF])').test(text);
+	// الحدود على الحروف العربية بس، والكلمة مقصوصة، عشان «زي المثال» و«زي،» يتلقطوا
+	const hasWord = (text, word) =>
+		new RegExp('(^|[^\\u0621-\\u064A])' + escaped(String(word).trim()) + '($|[^\\u0621-\\u064A])').test(text);
+
+	// الحارس نفسه لازم يلقط الحالات اللي اتقالت في المراجعة
+	assert.ok(hasWord('زي المثال', 'زي'), 'الحارس مش بيلقط «زي المثال»');
+	assert.ok(hasWord('زي،', 'زي'), 'الحارس مش بيلقط «زي،»');
+	assert.ok(!hasWord('الزيادة', 'زي'), 'الحارس بيلقط «زي» جوه كلمة سليمة');
 
 	const display = [
 		pkg.displayName,
@@ -2717,4 +2724,24 @@ test('المقتطفات: الاسم والبادئة يفتحوا الاقتر�
 	assert.ok(conditional, 'مقتطف الحالة الشرطية مش موجود');
 	assert.ok(conditional.range, 'المقتطف مش بيمد نطاقه على النقطتين المكتوبة');
 	assert.equal(conditional.range.end.character, 4, 'النطاق مش شامل النقطتين');
+});
+
+test('المؤشر بعد النقطتين مباشرة: المقتطف يستبدل النقطتين ولا يتركهما مكررتين', () => {
+	const { log, api } = activate();
+	const text = 'اذا:';
+	const document = fakeDocument(api, text);
+	// المؤشر بعد النقطتين نفسها
+	const items = providerOf(log, 'completion').provideCompletionItems(document, new api.Position(0, 4));
+	const conditional = items.find((item) => item.kind === api.CompletionItemKind.Snippet && String(item.label) === 'حالة شرطية');
+	assert.ok(conditional, 'مقتطف الحالة الشرطية مش موجود');
+	assert.ok(conditional.range, 'المقتطف مش بيمد نطاقه على النقطتين والمؤشر بعدهما');
+	assert.equal(conditional.range.start.character, 0, 'بداية النطاق غلط');
+	assert.equal(conditional.range.end.character, 4, 'نهاية النطاق لازم تشمل النقطتين');
+
+	// ومحاكاة الاستبدال الفعلي: الناتج ما فيهوش نقطتين ورا بعض
+	const body = String(conditional.insertText.value || '');
+	const start = conditional.range.start.character;
+	const end = conditional.range.end.character;
+	const applied = text.slice(0, start) + body + text.slice(end);
+	assert.ok(!/::/.test(applied), 'الاستبدال خلّى نقطتين ورا بعض: ' + JSON.stringify(applied));
 });

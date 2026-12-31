@@ -412,7 +412,7 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 		'التعريف المكرر مش متبلّغ عنه'
 	);
 	assert.ok(
-		problemMessages.some((message) => message.includes('مسافات وتابات')),
+		problemMessages.some((message) => message.includes('مسافات ومحارف جدولة')),
 		'التزحزح المختلط مش متبلّغ عنه'
 	);
 	assert.ok(
@@ -570,7 +570,8 @@ test('الـsnippets سليمة', () => {
 test('نصوص الواجهة بالفصحى من غير كلمات عامية', () => {
 	// الكلمات دي بتتسرّب من العامية لنص المستخدم بيشوفه؛ تعليقات الكود مستثناة لأنها مش نص واجهة
 	const dialect = ['مش', 'اللي', 'بتاع', 'عشان', 'كده', 'جواه', 'فاضي', 'شئ', 'مفيش', 'دلوقتي', 'ازاي', 'لسه', 'يعني', 'تاني', 'زي '];
-	const hasWord = (text, word) => new RegExp('(^|[^\\u0600-\\u06FF])' + word + '($|[^\\u0600-\\u06FF])').test(text);
+	const escaped = (word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const hasWord = (text, word) => new RegExp('(^|[^\\u0600-\\u06FF])' + escaped(word) + '($|[^\\u0600-\\u06FF])').test(text);
 
 	const display = [
 		pkg.displayName,

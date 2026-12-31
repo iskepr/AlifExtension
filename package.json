@@ -39,7 +39,7 @@
     "virtualWorkspaces": true,
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "كل شيء يعمل ما عدا تشغيل الكود في مجلد غير موثوق: أمر \"تشغيل الملف\" يتوقف حتى توثّق المجلد."
+      "description": "كل شيء يعمل ما عدا تشغيل الكود في مساحة عمل غير موثوقة: أمر \"تشغيل الملف\" يتوقف حتى توثّق مساحة العمل."
     }
   },
   "activationEvents": [

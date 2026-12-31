@@ -266,6 +266,7 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 		},
 	};
 	const { log, api } = activate({ child_process: fakeChild });
+	log.configuration = { runInTerminal: true };
 	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
 
 	api.window.activeTextEditor = {
@@ -2258,6 +2259,8 @@ test('التشغيل في المتصفح بيقبل إدخال، وبيقف من
 	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
 		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
 	});
+	// اختبارات طرفية التشغيل بتفعّل الإعداد، لأن الافتراضي لوحة المخرجات
+	log.configuration = { runInTerminal: true };
 	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
 	api.window.activeTextEditor = {
 		document: {
@@ -2461,6 +2464,8 @@ test('قفل طرفية التشغيل بيوقف البرنامج وينضّف 
 	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
 		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
 	});
+	// اختبارات طرفية التشغيل بتفعّل الإعداد، لأن الافتراضي لوحة المخرجات
+	log.configuration = { runInTerminal: true };
 	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
 	api.window.activeTextEditor = {
 		document: {
@@ -2529,6 +2534,8 @@ test('لصق سطرين من ويندوز في طرفية التشغيل ما ي
 	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
 		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
 	});
+	// اختبارات طرفية التشغيل بتفعّل الإعداد، لأن الافتراضي لوحة المخرجات
+	log.configuration = { runInTerminal: true };
 	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
 	api.window.activeTextEditor = {
 		document: {
@@ -2614,6 +2621,8 @@ test('مخرج البرنامج بأسطر LF بس بيتعرض مصطف في ط
 	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
 		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
 	});
+	// اختبارات طرفية التشغيل بتفعّل الإعداد، لأن الافتراضي لوحة المخرجات
+	log.configuration = { runInTerminal: true };
 	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
 	api.window.activeTextEditor = {
 		document: {
@@ -2806,6 +2815,8 @@ test('CRLF مقسوم على استدعاءين في طرفية التشغيل �
 	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
 		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
 	});
+	// اختبارات طرفية التشغيل بتفعّل الإعداد، لأن الافتراضي لوحة المخرجات
+	log.configuration = { runInTerminal: true };
 	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
 	api.window.activeTextEditor = {
 		document: {
@@ -2834,4 +2845,130 @@ test('CRLF مقسوم على استدعاءين في طرفية التشغيل �
 		['محمد', 'سيد'],
 		'CRLF المقسوم على استدعاءين بعت سطور غلط: ' + JSON.stringify(inputs)
 	);
+});
+
+// ===== التشغيل عبر السيرفر لما الطرفية مش متاحة: المخرج لازم يظهر في لوحة «الف» =====
+
+function webRunHost(patch) {
+	const sockets = [];
+	class Socket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			sockets.push(this);
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) {
+					this.onopen();
+				}
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	const previous = globalThis.WebSocket;
+	globalThis.WebSocket = Socket;
+	const { log, api } = activate({}, (vscodeApi) => {
+		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
+	});
+	if (patch) {
+		patch(api, log);
+	}
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/r.alif', toString: () => 'file:///tmp/r.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اطبع("مرحبا")',
+			save: async () => true,
+		},
+	};
+	return {
+		log,
+		api,
+		sockets,
+		run: () => log.commands.find((entry) => entry.id === 'alif.runCode').callback(),
+		restore: () => {
+			globalThis.WebSocket = previous;
+		},
+	};
+}
+
+const channelText = (log) => log.outputs.map((channel) => (channel.lines || []).join('')).join('');
+
+test('مضيف الويب بيرمي NotSupportedError من createTerminal: المخرج بيظهر في لوحة «الف»', async () => {
+	const host = webRunHost((api, log) => {
+		// الإعداد مفعّل عشان الاختبار يمر على مسار الطرفية نفسه
+		log.configuration = { runInTerminal: true };
+		api.window.createTerminal = () => {
+			const error = new Error('Not supported');
+			error.name = 'NotSupportedError';
+			throw error;
+		};
+	});
+	try {
+		await assert.doesNotReject(host.run(), 'أمر التشغيل رمى خطأ لما الطرفية مش مدعومة');
+		assert.equal(host.sockets.length, 1, 'التشغيل ما وصلش للسيرفر');
+		assert.equal(host.log.terminals.length, 0, 'اتفتح طرفية رغم إن المحرر رماها');
+		assert.ok(host.log.outputs.length >= 1, 'مفيش لوحة مخرجات');
+		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'مرحبا\n' }) });
+		assert.match(channelText(host.log), /مرحبا/, 'مخرج البرنامج ما ظهرش في اللوحة');
+	} finally {
+		host.restore();
+	}
+});
+
+test('من غير createTerminal خالص: المخرج بيظهر في اللوحة برضه', async () => {
+	const host = webRunHost((api, log) => {
+		log.configuration = { runInTerminal: true };
+		api.window.createTerminal = undefined;
+	});
+	try {
+		await assert.doesNotReject(host.run(), 'أمر التشغيل رمى خطأ من غير createTerminal');
+		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'مرحبا\n' }) });
+		assert.match(channelText(host.log), /مرحبا/, 'مخرج البرنامج ما ظهرش في اللوحة');
+	} finally {
+		host.restore();
+	}
+});
+
+test('alif.runInTerminal=false بيرجّع التشغيل للوحة المخرجات حتى لو الطرفية متاحة', async () => {
+	const host = webRunHost((api, log) => {
+		log.configuration = { runInTerminal: false };
+	});
+	try {
+		await host.run();
+		assert.equal(host.log.terminals.length, 0, 'اتفتح طرفية رغم إن الإعداد بيطلب اللوحة');
+		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'مرحبا\n' }) });
+		assert.match(channelText(host.log), /مرحبا/, 'مخرج البرنامج ما ظهرش في اللوحة');
+	} finally {
+		host.restore();
+	}
+});
+
+test('لوحة المخرجات: ادخل() بيسأل في صندوق إدخال ويبعت السطر للسيرفر', async () => {
+	const prompts = [];
+	const host = webRunHost((api, log) => {
+		log.configuration = { runInTerminal: false };
+		api.window.showInputBox = async (options) => {
+			prompts.push(options);
+			return 'محمد';
+		};
+	});
+	try {
+		host.api.window.activeTextEditor.document.getText = () => 'اسم = ادخل("اسمك: ")';
+		await host.run();
+		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'اسمك: ' }) });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.equal(prompts.length, 1, 'ادخل() ما سألش المستخدم في لوحة المخرجات');
+		const input = JSON.parse(host.sockets[0].sent[1] || '{}');
+		assert.deepEqual(input, { type: 'input', text: 'محمد' }, 'السطر اللي اتكتب ما اتبعتش للبرنامج');
+	} finally {
+		host.restore();
+	}
 });

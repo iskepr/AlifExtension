@@ -2650,3 +2650,30 @@ test('ترتيب الإكمال: رموز المستخدم، ثم المقتطف
 	const snippetItem = items[snippet];
 	assert.ok(snippetItem.insertText && String(snippetItem.insertText.value || '').includes('ارجع'), 'المقتطف مش بيحط جسم جاهز');
 });
+
+test('فحص الأنواع: نص مع طرح أو قسمة أو باقٍ، وبلا إنذار على التكرار والنص المتغير', () => {
+	const { log, api } = activate();
+	const codesFor = (text) => {
+		const document = fakeDocument(api, text, '/tmp/types.alif');
+		log.handlers.onDidOpen(document);
+		const set = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
+		return set.items.map((item) => item.code.value);
+	};
+
+	// نص ثابت مع عامل ممنوع على النص
+	assert.deepEqual(codesFor('ص = "نص" - 1\n'), ['string-type'], 'طرح نص ثابت ما اتشخّصش');
+	// اسم مربوط بنص مرة واحدة، وبعده قسمة
+	assert.deepEqual(codesFor('س = "نص"\nص = س / 2\n'), ['string-type'], 'قسمة اسم نصي ما اتشخّصتش');
+	assert.deepEqual(codesFor('س = "نص"\nص = س % 2\n'), ['string-type'], 'باقي اسم نصي ما اتشخّصش');
+
+	// ألف بتسمح بضرب النص في رقم للتكرار: مفيش تشخيص
+	assert.deepEqual(codesFor('س = "نص"\nص = س * 3\n'), [], 'ضرب النص اتشخّص غلط');
+	assert.deepEqual(codesFor('س = "نص"\nص = "أ" + س\n'), [], 'جمع النص اتشخّص غلط');
+	assert.deepEqual(codesFor('الشريط = "█" * (40 - 3)\n'), [], 'نص متكرر اتشخّص غلط');
+	// قائمة فيها سلاش كنص مش قسمة
+	assert.deepEqual(codesFor('مسارات = ["\\\\", "/"]\n'), [], 'سلاش جوه نص اتشخّص كقسمة');
+	// الاسم اللي بيتغير بعدين مش افتراض صريح
+	assert.deepEqual(codesFor('س = "نص"\nس = 5\nص = س - 1\n'), [], 'اسم اتغير اتشخّص غلط');
+	// معامل دالة مش افتراض صريح
+	assert.deepEqual(codesFor('دالة أ(س):\n\tارجع س - 1\n'), [], 'معامل دالة اتشخّص غلط');
+});

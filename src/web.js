@@ -3893,6 +3893,11 @@ let terminal = null;
 
 function registerRunCommand() {
 	return vscode.commands.registerCommand('alif.runCode', async () => {
+		// زر واحد: لو فيه برنامج شغال الضغط بيوقفه بدل ما يفتح رسالة
+		if (playgroundBusy) {
+			stopRun();
+			return;
+		}
 		const editor = activeEditor();
 		if (!editor) {
 			vscode.window.showInformationMessage('افتح ملف الف أولًا.');
@@ -4452,7 +4457,7 @@ function handleFrame(raw, editor, output, source) {
 
 async function runInBrowser(editor) {
 	if (playgroundBusy) {
-		vscode.window.showInformationMessage('هناك برنامج قيد التشغيل بالفعل. اضغط «إيقاف» في شريط الحالة أو Ctrl+C في الطرفية.');
+		stopRun();
 		return;
 	}
 	if (!openRunView()) {

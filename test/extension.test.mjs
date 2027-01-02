@@ -266,6 +266,7 @@ test('تشغيل الملف بيمشي على المسار الصح، والمث
 		},
 	};
 	const { log, api } = activate({ child_process: fakeChild });
+	log.configuration = { runInTerminal: true };
 	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
 
 	api.window.activeTextEditor = {
@@ -1383,14 +1384,14 @@ test('ربط التشخيص بالوثائق: كل تشخيص له كود ولي
 		const target = String(item.code.target.toString ? item.code.target.toString() : item.code.target);
 		assert.match(target + String(item.code.target.path || ''), /aliflang\.org\/docs/, 'لينك الوثائق غلط');
 	}
-	assert.equal(items[0].code.value, 'unused-import', 'كود الاستيراد غير المستخدم غلط');
+	assert.equal(items[0].code.value, 'استيراد_غير_مستخدم', 'كود الاستيراد غير المستخدم غلط');
 
 	// كل نوع تشخيص له كوده ولينكه
 	const cases = [
-		{ code: 'mixed-indentation', text: ' \tاطبع("س")\n' },
-		{ code: 'duplicate-definition', text: 'دالة جمع():\n\tارجع 1\nدالة جمع():\n\tارجع 2\n' },
-		{ code: 'block-indent', text: 'اذا صح:\nاطبع("س")\n' },
-		{ code: 'arity', text: 'دالة جمع(ا, ب):\n\tارجع ا\nجمع(1)\n' }
+		{ code: 'تزحزح_مختلط', text: ' \tاطبع("س")\n' },
+		{ code: 'تعريف_مكرر', text: 'دالة جمع():\n\tارجع 1\nدالة جمع():\n\tارجع 2\n' },
+		{ code: 'تزحزح_ناقص', text: 'اذا صح:\nاطبع("س")\n' },
+		{ code: 'عدد_المعاملات', text: 'دالة جمع(ا, ب):\n\tارجع ا\nجمع(1)\n' }
 	];
 	for (const item of cases) {
 		const fixture = {
@@ -2157,7 +2158,7 @@ test('«لاجل» بتتشخّص بره النصوص والتعليقات وإ�
 	const document = fakeDocument(api, text, '/ws/قديم.alif');
 	log.handlers.onDidOpen(document);
 	const sets = log.diagnostics[0].sets;
-	const legacy = sets[sets.length - 1].items.filter((item) => item.code && item.code.value === 'legacy-for');
+	const legacy = sets[sets.length - 1].items.filter((item) => item.code && item.code.value === 'كلمة_قديمة');
 	const lines = legacy.map((item) => item.range.start.line).sort((a, b) => a - b);
 	// سطر الكود الأول، والتكرار التاني في نفس السطر، واللي جنبه علامة ترقيم — والنص والتعليق لأ
 	assert.deepEqual(lines, [0, 3, 3, 4], 'أسطر تشخيص «لاجل» غلط: ' + JSON.stringify(lines));
@@ -2191,7 +2192,7 @@ test('«لاجل» بتتشخّص بره النصوص والتعليقات وإ�
 	log.handlers.onDidOpen(unindented);
 	const foldedSets = log.diagnostics[0].sets;
 	const indent = foldedSets[foldedSets.length - 1].items.filter(
-		(item) => item.code && item.code.value === 'block-indent'
+		(item) => item.code && item.code.value === 'تزحزح_ناقص'
 	);
 	assert.equal(indent.length, 1, '«لكل» مش متعرّفة كفاتحة بلوك في التشخيص');
 	const folded = fakeDocument(api, 'لكل ب في مدى(3):\n    اطبع(ب)\n', '/ws/لكل2.alif');
@@ -2258,6 +2259,8 @@ test('التشغيل في المتصفح بيقبل إدخال، وبيقف من
 	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
 		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
 	});
+	// اختبارات طرفية التشغيل بتفعّل الإعداد، لأن الافتراضي لوحة المخرجات
+	log.configuration = { runInTerminal: true };
 	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
 	api.window.activeTextEditor = {
 		document: {
@@ -2318,28 +2321,66 @@ test('تشخيص الأقواس: غير مغلق في نداء أو تعريف،
 
 	// نداء سطر قوسه ما اتقفلش: التشخيص على سطر الفتح
 	const openCall = codesFor('اطبع("س"\nس = 1\n');
-	const callIssue = openCall.filter((item) => item.code === 'bracket-open');
+	const callIssue = openCall.filter((item) => item.code === 'قوس_مفتوح');
 	assert.equal(callIssue.length, 1, 'القوس غير المغلق في النداء ما اتشخّصش: ' + JSON.stringify(openCall));
 	assert.equal(callIssue[0].line, 0, 'التشخيص اتحط على سطر غلط');
 
 	// تعريف دالة قوسه ما اتقفلش
 	const openDef = codesFor('دالة تتبع(الارتفاع، الكتلة = 0.045\n');
-	assert.equal(openDef.filter((item) => item.code === 'bracket-open').length, 1, 'قوس تعريف الدالة ما اتشخّصش');
+	assert.equal(openDef.filter((item) => item.code === 'قوس_مفتوح').length, 1, 'قوس تعريف الدالة ما اتشخّصش');
 
 	// نداء مقسوم على سطرين سليم: مفيش تشخيص
 	assert.deepEqual(codesFor('اطبع(\n    "س"\n)\n'), [], 'نداء على أكتر من سطر اتشخّص غلط');
 
 	// قوس غالق بلا فاتح
 	const extra = codesFor('اطبع("س"))\n');
-	assert.equal(extra.filter((item) => item.code === 'bracket-close').length, 1, 'القوس الزايد ما اتشخّصش');
+	assert.equal(extra.filter((item) => item.code === 'قوس_بلا_فاتح').length, 1, 'القوس الزايد ما اتشخّصش');
 
 	// قوس غالق لا يطابق الفاتح
 	const mismatch = codesFor('اطبع("س"]\n');
-	assert.equal(mismatch.filter((item) => item.code === 'bracket-mismatch').length, 1, 'عدم التطابق ما اتشخّصش');
+	assert.equal(mismatch.filter((item) => item.code === 'قوس_غير_مطابق').length, 1, 'عدم التطابق ما اتشخّصش');
 
 	// أقواس جوه نص أو تعليق أو نص متعدد السطور: مفيش تشخيص
 	assert.deepEqual(codesFor('اطبع("(")\n# (\n'), [], 'قوس جوه نص أو تعليق اتشخّص غلط');
 	assert.deepEqual(codesFor('ن = """\n( ]\n"""\n'), [], 'قوس جوه نص متعدد السطور اتشخّص غلط');
+});
+
+test('شدة التشخيصات: الأخطاء Error والنصائح Warning', () => {
+	const { log, api } = activate();
+	const diagnosticsFor = (text) => {
+		const document = fakeDocument(api, text, '/tmp/severity.alif');
+		log.handlers.onDidOpen(document);
+		const sets = log.diagnostics[0].sets;
+		return sets[sets.length - 1].items;
+	};
+	const errors = [
+		['قوس_مفتوح', 'اطبع("س"\n'],
+		['قوس_بلا_فاتح', 'اطبع("س"))\n'],
+		['قوس_غير_مطابق', 'اطبع("س"]\n'],
+		['نص_غير_منتهي', 'س = "غير مكتمل\n'],
+		['نص_ثلاثي_غير_منتهي', 'نص = """سطر\nسطر تاني\n'],
+		['رقم_غير_صالح', 'س = 0b2\n'],
+		['نقطتان_ناقصة', 'اذا س > 1\n\tاطبع(س)\n'],
+		['عدد_المعاملات', 'دالة جمع(ا, ب):\n\tارجع ا\nجمع(1)\n'],
+		['نوع_غير_متوافق', 'س = "نص" - 1\n'],
+		['تزحزح_ناقص', 'اذا صح:\nاطبع("س")\n'],
+	];
+	for (const [code, text] of errors) {
+		const found = diagnosticsFor(text).find((item) => item.code && item.code.value === code);
+		assert.ok(found, 'التشخيص مش موجود: ' + code);
+		assert.equal(found.severity, api.DiagnosticSeverity.Error, code + ' لازم يبقى Error');
+	}
+	const warnings = [
+		['استيراد_غير_مستخدم', 'استورد وقت\n'],
+		['تزحزح_مختلط', ' \tاطبع("س")\n'],
+		['تعريف_مكرر', 'دالة جمع():\n\tارجع 1\nدالة جمع():\n\tارجع 2\n'],
+		['كلمة_قديمة', 'لاجل س في مدى(2):\n\tاطبع(س)\n'],
+	];
+	for (const [code, text] of warnings) {
+		const found = diagnosticsFor(text).find((item) => item.code && item.code.value === code);
+		assert.ok(found, 'التشخيص مش موجود: ' + code);
+		assert.equal(found.severity, api.DiagnosticSeverity.Warning, code + ' لازم يبقى Warning');
+	}
 });
 
 test('كود ألف السليم ما بيطلعش أي تشخيص: أنماط مكتبة ألف الرسمية', () => {
@@ -2390,7 +2431,7 @@ test('كود ألف السليم ما بيطلعش أي تشخيص: أنماط �
 
 	// والأخطاء الحقيقية لسه بتتلقّط
 	const broken = ['دالة أ(س, ص):', '\tارجع س', '', 'أ(1)'].join('\n');
-	assert.match(codesFor(broken).join(' | '), /arity/, 'نداء بعدد معاملات غلط ما اتشخّصش');
+	assert.match(codesFor(broken).join(' | '), /عدد_المعاملات/, 'نداء بعدد معاملات غلط ما اتشخّصش');
 });
 
 test('تشخيصات المعجم: نص غير منتهٍ ورقم غير صحيح ونقطتين ناقصة، ومن غير إنذار على السليم', () => {
@@ -2422,16 +2463,16 @@ test('تشخيصات المعجم: نص غير منتهٍ ورقم غير صحي
 	}
 
 	// نص مفتوح في سطر واحد
-	assert.deepEqual(codesOf('س = "غير مكتمل\n'), ['unterminated-string'], 'النص المفتوح مش متنبّه عليه');
+	assert.deepEqual(codesOf('س = "غير مكتمل\n'), ['نص_غير_منتهي'], 'النص المفتوح مش متنبّه عليه');
 	// نص ثلاثي مفتوح لآخر الملف
-	assert.deepEqual(codesOf('نص = """سطر\nسطر تاني\n'), ['unterminated-string'], 'النص الثلاثي المفتوح مش متنبّه عليه');
+	assert.deepEqual(codesOf('نص = """سطر\nسطر تاني\n'), ['نص_ثلاثي_غير_منتهي'], 'النص الثلاثي المفتوح مش متنبّه عليه');
 	// أرقام بأنظمة عد غلط، بالبادئات العربية واللاتينية
-	assert.deepEqual(codesOf('س = 0x\n'), ['number-literal'], 'الستعشري الفاضي مش متنبّه عليه');
-	assert.deepEqual(codesOf('س = 0b2\n'), ['number-literal'], 'الثنائي الغلط مش متنبّه عليه');
-	assert.deepEqual(codesOf('س = 0م9\n'), ['number-literal'], 'الثماني الغلط مش متنبّه عليه');
+	assert.deepEqual(codesOf('س = 0x\n'), ['رقم_غير_صالح'], 'الستعشري الفاضي مش متنبّه عليه');
+	assert.deepEqual(codesOf('س = 0b2\n'), ['رقم_غير_صالح'], 'الثنائي الغلط مش متنبّه عليه');
+	assert.deepEqual(codesOf('س = 0م9\n'), ['رقم_غير_صالح'], 'الثماني الغلط مش متنبّه عليه');
 	// نقطتين ناقصة بعد فاتحة كتلة
-	assert.deepEqual(codesOf('اذا س > 1\n\tاطبع(س)\n'), ['missing-colon'], 'النقطتين الناقصة مش متنبّه عليها');
-	assert.deepEqual(codesOf('دالة أ()\n\tارجع 1\n'), ['missing-colon'], 'النقطتين الناقصة بعد دالة مش متنبّه عليها');
+	assert.deepEqual(codesOf('اذا س > 1\n\tاطبع(س)\n'), ['نقطتان_ناقصة'], 'النقطتين الناقصة مش متنبّه عليها');
+	assert.deepEqual(codesOf('دالة أ()\n\tارجع 1\n'), ['نقطتان_ناقصة'], 'النقطتين الناقصة بعد دالة مش متنبّه عليها');
 });
 
 test('قفل طرفية التشغيل بيوقف البرنامج وينضّف الحالة بدل ما تفضل عالقة', async () => {
@@ -2461,6 +2502,8 @@ test('قفل طرفية التشغيل بيوقف البرنامج وينضّف 
 	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
 		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
 	});
+	// اختبارات طرفية التشغيل بتفعّل الإعداد، لأن الافتراضي لوحة المخرجات
+	log.configuration = { runInTerminal: true };
 	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
 	api.window.activeTextEditor = {
 		document: {
@@ -2529,6 +2572,8 @@ test('لصق سطرين من ويندوز في طرفية التشغيل ما ي
 	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
 		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
 	});
+	// اختبارات طرفية التشغيل بتفعّل الإعداد، لأن الافتراضي لوحة المخرجات
+	log.configuration = { runInTerminal: true };
 	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
 	api.window.activeTextEditor = {
 		document: {
@@ -2560,7 +2605,7 @@ test('لصق سطرين من ويندوز في طرفية التشغيل ما ي
 test('عدد المعاملات: فاصلة أو قوس جوه نص مش معامل، والمعامل المتغير بيسقّط شرط العدد', () => {
 	const { log, api } = activate();
 	const codesFor = (text) => {
-		const document = fakeDocument(api, text, '/tmp/arity.alif');
+		const document = fakeDocument(api, text, '/tmp/عدد_المعاملات.alif');
 		log.handlers.onDidOpen(document);
 		const set = log.diagnostics[0].sets[log.diagnostics[0].sets.length - 1];
 		return set.items.map((item) => item.code.value);
@@ -2578,7 +2623,7 @@ test('عدد المعاملات: فاصلة أو قوس جوه نص مش معا�
 	assert.deepEqual(codesFor('دالة جمع(*اعداد):\n\tارجع 1\nجمع()\n'), [], 'دالة بمعاملات متغيرة اتشخّصت غلط');
 	// معامل متغير مع معامل مطلوب قبله: الناقص بيتشخّص
 	const missing = codesFor('دالة جمع(س، *اعداد):\n\tارجع س\nجمع()\n');
-	assert.equal(missing.filter((code) => code === 'arity').length, 1, 'المعامل المطلوب الناقص ما اتشخّصش');
+	assert.equal(missing.filter((code) => code === 'عدد_المعاملات').length, 1, 'المعامل المطلوب الناقص ما اتشخّصش');
 	// والنداء بمعامل واحد أو أكتر سليم
 	assert.deepEqual(
 		codesFor('دالة جمع(س، *اعداد):\n\tارجع س\nجمع(1)\nجمع(1، 2، 3)\n'),
@@ -2614,6 +2659,8 @@ test('مخرج البرنامج بأسطر LF بس بيتعرض مصطف في ط
 	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
 		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
 	});
+	// اختبارات طرفية التشغيل بتفعّل الإعداد، لأن الافتراضي لوحة المخرجات
+	log.configuration = { runInTerminal: true };
 	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
 	api.window.activeTextEditor = {
 		document: {
@@ -2668,10 +2715,10 @@ test('فحص الأنواع: نص مع طرح أو قسمة أو باقٍ، وب
 	};
 
 	// نص ثابت مع عامل ممنوع على النص
-	assert.deepEqual(codesFor('ص = "نص" - 1\n'), ['string-type'], 'طرح نص ثابت ما اتشخّصش');
+	assert.deepEqual(codesFor('ص = "نص" - 1\n'), ['نوع_غير_متوافق'], 'طرح نص ثابت ما اتشخّصش');
 	// اسم مربوط بنص مرة واحدة، وبعده قسمة
-	assert.deepEqual(codesFor('س = "نص"\nص = س / 2\n'), ['string-type'], 'قسمة اسم نصي ما اتشخّصتش');
-	assert.deepEqual(codesFor('س = "نص"\nص = س % 2\n'), ['string-type'], 'باقي اسم نصي ما اتشخّصش');
+	assert.deepEqual(codesFor('س = "نص"\nص = س / 2\n'), ['نوع_غير_متوافق'], 'قسمة اسم نصي ما اتشخّصتش');
+	assert.deepEqual(codesFor('س = "نص"\nص = س % 2\n'), ['نوع_غير_متوافق'], 'باقي اسم نصي ما اتشخّصش');
 
 	// ألف بتسمح بضرب النص في رقم للتكرار: مفيش تشخيص
 	assert.deepEqual(codesFor('س = "نص"\nص = س * 3\n'), [], 'ضرب النص اتشخّص غلط');
@@ -2697,9 +2744,9 @@ test('الأنواع داخل نص متعدد الأسطر لا تُنبَّه،
 	// سطر جوه نص ثلاثي مش كود، فما ينفعش يتنبّه عليه
 	assert.deepEqual(codesFor('نص = """\n"أ" - 1\n"""\n'), [], 'سطر جوه نص متعدد الأسطر اتعامل ككود');
 	// رقم بنظام عد غلط بعد أول خانة
-	assert.deepEqual(codesFor('س = 0b102\n'), ['number-literal'], 'الثنائي الغلط بعد أول رقم ما اتشخّصش');
-	assert.deepEqual(codesFor('س = 0x1G\n'), ['number-literal'], 'الستعشري الغلط بعد أول رقم ما اتشخّصش');
-	assert.deepEqual(codesFor('س = 0م189\n'), ['number-literal'], 'الثماني الغلط بعد أول رقم ما اتشخّصش');
+	assert.deepEqual(codesFor('س = 0b102\n'), ['رقم_غير_صالح'], 'الثنائي الغلط بعد أول رقم ما اتشخّصش');
+	assert.deepEqual(codesFor('س = 0x1G\n'), ['رقم_غير_صالح'], 'الستعشري الغلط بعد أول رقم ما اتشخّصش');
+	assert.deepEqual(codesFor('س = 0م189\n'), ['رقم_غير_صالح'], 'الثماني الغلط بعد أول رقم ما اتشخّصش');
 	// والسليم ما يتنبّهش عليه
 	assert.deepEqual(codesFor('س = 0b1010\nص = 0xFF\nع = 0م17\n'), [], 'أرقام سليمة اتشخّصت غلط');
 });
@@ -2772,11 +2819,11 @@ test('حواف من المراجعة: هروب داخل النص الثلاثي�
 	// نص ثلاثي جواه علامة تنصيص ثلاثية مهرّبة: لسه نص، ما ينفعش يتقفل ولا يتنبّه على اللي بعده
 	assert.deepEqual(codesFor('ن = """\n\\"\\"\\"\n"أ" - 1\n"""\n'), [], 'الهروب داخل النص الثلاثي اتفهم كإغلاق');
 	// طرح بلا مسافة بعد العامل
-	assert.deepEqual(codesFor('س = "نص"\nص = س -1\n'), ['string-type'], 'الطرح بلا مسافة ما اتشخّصش');
+	assert.deepEqual(codesFor('س = "نص"\nص = س -1\n'), ['نوع_غير_متوافق'], 'الطرح بلا مسافة ما اتشخّصش');
 	// إسناد مركّب مش عملية طرح
 	assert.deepEqual(codesFor('س = "نص"\nس -= 1\n'), [], 'الإسناد المركب اتفهم كطرح');
 	// طرح جوه شرط فيه == على نفس السطر
-	assert.deepEqual(codesFor('س = "نص"\nاذا س - 1 == 0:\n\tاطبع(1)\n'), ['string-type'], 'الطرح جوه شرط فيه == اتخطى');
+	assert.deepEqual(codesFor('س = "نص"\nاذا س - 1 == 0:\n\tاطبع(1)\n'), ['نوع_غير_متوافق'], 'الطرح جوه شرط فيه == اتخطى');
 });
 
 test('CRLF مقسوم على استدعاءين في طرفية التشغيل ما يبعتش سطرًا فاضيًا', async () => {
@@ -2806,6 +2853,8 @@ test('CRLF مقسوم على استدعاءين في طرفية التشغيل �
 	const { log, api } = activate({ child_process: { spawnSync: () => ({ error: null, stdout: 'alif 5.1.0\n' }) } }, (vscodeApi) => {
 		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
 	});
+	// اختبارات طرفية التشغيل بتفعّل الإعداد، لأن الافتراضي لوحة المخرجات
+	log.configuration = { runInTerminal: true };
 	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
 	api.window.activeTextEditor = {
 		document: {
@@ -2834,4 +2883,291 @@ test('CRLF مقسوم على استدعاءين في طرفية التشغيل �
 		['محمد', 'سيد'],
 		'CRLF المقسوم على استدعاءين بعت سطور غلط: ' + JSON.stringify(inputs)
 	);
+});
+
+// ===== التشغيل عبر السيرفر لما الطرفية مش متاحة: المخرج لازم يظهر في لوحة «الف» =====
+
+function webRunHost(patch) {
+	const sockets = [];
+	class Socket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			sockets.push(this);
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) {
+					this.onopen();
+				}
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	const previous = globalThis.WebSocket;
+	globalThis.WebSocket = Socket;
+	const { log, api } = activate({}, (vscodeApi) => {
+		vscodeApi.env.uiKind = vscodeApi.UIKind.Web;
+	});
+	if (patch) {
+		patch(api, log);
+	}
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/r.alif', toString: () => 'file:///tmp/r.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اطبع("مرحبا")',
+			save: async () => true,
+		},
+	};
+	return {
+		log,
+		api,
+		sockets,
+		run: () => log.commands.find((entry) => entry.id === 'alif.runCode').callback(),
+		restore: () => {
+			globalThis.WebSocket = previous;
+		},
+	};
+}
+
+const channelText = (log) => log.outputs.map((channel) => (channel.lines || []).join('')).join('');
+
+test('مضيف الويب بيرمي NotSupportedError من createTerminal: المخرج بيظهر في لوحة «الف»', async () => {
+	const host = webRunHost((api, log) => {
+		// الإعداد مفعّل عشان الاختبار يمر على مسار الطرفية نفسه
+		log.configuration = { runInTerminal: true };
+		api.window.createTerminal = () => {
+			const error = new Error('Not supported');
+			error.name = 'NotSupportedError';
+			throw error;
+		};
+	});
+	try {
+		await assert.doesNotReject(host.run(), 'أمر التشغيل رمى خطأ لما الطرفية مش مدعومة');
+		assert.equal(host.sockets.length, 1, 'التشغيل ما وصلش للسيرفر');
+		assert.equal(host.log.terminals.length, 0, 'اتفتح طرفية رغم إن المحرر رماها');
+		assert.ok(host.log.outputs.length >= 1, 'مفيش لوحة مخرجات');
+		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'مرحبا\n' }) });
+		assert.match(channelText(host.log), /مرحبا/, 'مخرج البرنامج ما ظهرش في اللوحة');
+	} finally {
+		host.restore();
+	}
+});
+
+test('من غير createTerminal خالص: المخرج بيظهر في اللوحة برضه', async () => {
+	const host = webRunHost((api, log) => {
+		log.configuration = { runInTerminal: true };
+		api.window.createTerminal = undefined;
+	});
+	try {
+		await assert.doesNotReject(host.run(), 'أمر التشغيل رمى خطأ من غير createTerminal');
+		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'مرحبا\n' }) });
+		assert.match(channelText(host.log), /مرحبا/, 'مخرج البرنامج ما ظهرش في اللوحة');
+	} finally {
+		host.restore();
+	}
+});
+
+test('alif.runInTerminal=false بيرجّع التشغيل للوحة المخرجات حتى لو الطرفية متاحة', async () => {
+	const host = webRunHost((api, log) => {
+		log.configuration = { runInTerminal: false };
+	});
+	try {
+		await host.run();
+		assert.equal(host.log.terminals.length, 0, 'اتفتح طرفية رغم إن الإعداد بيطلب اللوحة');
+		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'مرحبا\n' }) });
+		assert.match(channelText(host.log), /مرحبا/, 'مخرج البرنامج ما ظهرش في اللوحة');
+	} finally {
+		host.restore();
+	}
+});
+
+test('لوحة المخرجات: ادخل() بيسأل في صندوق إدخال ويبعت السطر للسيرفر', async () => {
+	const prompts = [];
+	const host = webRunHost((api, log) => {
+		log.configuration = { runInTerminal: false };
+		api.window.showInputBox = async (options) => {
+			prompts.push(options);
+			return 'محمد';
+		};
+	});
+	try {
+		host.api.window.activeTextEditor.document.getText = () => 'اسم = ادخل("اسمك: ")';
+		await host.run();
+		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'اسمك: ' }) });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		assert.equal(prompts.length, 1, 'ادخل() ما سألش المستخدم في لوحة المخرجات');
+		const input = JSON.parse(host.sockets[0].sent[1] || '{}');
+		assert.deepEqual(input, { type: 'input', text: 'محمد' }, 'السطر اللي اتكتب ما اتبعتش للبرنامج');
+	} finally {
+		host.restore();
+	}
+});
+
+test('لا طرفية ولا لوحة مخرجات: رسالة خطأ صريحة والتشغيل ما بيبدأش', async () => {
+	const host = webRunHost((api, log) => {
+		log.configuration = { runInTerminal: true };
+		api.window.createTerminal = () => {
+			throw new Error('Not supported');
+		};
+		api.window.createOutputChannel = undefined;
+	});
+	try {
+		await assert.doesNotReject(host.run(), 'أمر التشغيل رمى خطأ من غير أي واجهة مخرجات');
+		const error = host.log.notices.filter((notice) => notice.kind === 'error').pop();
+		assert.ok(error, 'مفيش رسالة خطأ لما تعذّر فتح أي واجهة مخرجات');
+		assert.match(error.message, /لوحة مخرجات/, 'رسالة الخطأ مش بتوضّح إن اللوحة ما اتفتحتش');
+		assert.equal(host.sockets.length, 0, 'التشغيل بدأ من غير واجهة يعرض فيها المخرج');
+	} finally {
+		host.restore();
+	}
+});
+
+test('طلبان إدخال متتاليان بيفتحوا صندوقًا واحدًا', async () => {
+	let prompts = 0;
+	let answer = null;
+	const host = webRunHost((api, log) => {
+		log.configuration = { runInTerminal: false };
+		api.window.showInputBox = () => {
+			prompts += 1;
+			return new Promise((resolve) => {
+				answer = resolve;
+			});
+		};
+	});
+	try {
+		host.api.window.activeTextEditor.document.getText = () => 'اسم = ادخل("اسمك: ")';
+		await host.run();
+		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'اسمك: ' }) });
+		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'ثم: ' }) });
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		assert.equal(prompts, 1, 'اتفتح أكتر من صندوق إدخال لطلب واحد');
+		assert.equal(host.sockets[0].sent.length, 1, 'إدخال اتبعت للسيرفر قبل ما المستخدم يرد');
+		answer('محمد');
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		const input = JSON.parse(host.sockets[0].sent[1] || '{}');
+		assert.deepEqual(input, { type: 'input', text: 'محمد' }, 'رد المستخدم ما اتبعتش للسيرفر');
+	} finally {
+		host.restore();
+	}
+});
+
+test('إيقاف تشغيل وصندوق إدخاله مفتوح ما بيمنعش صندوق التشغيل اللي بعده', async () => {
+	let prompts = 0;
+	const host = webRunHost((api, log) => {
+		log.configuration = { runInTerminal: false };
+		api.window.showInputBox = () => {
+			prompts += 1;
+			return new Promise(() => {});
+		};
+	});
+	try {
+		host.api.window.activeTextEditor.document.getText = () => 'اسم = ادخل("اسمك: ")';
+		await host.run();
+		host.sockets[0].onmessage({ data: JSON.stringify({ type: 'output', text: 'اسمك: ' }) });
+		assert.equal(prompts, 1, 'صندوق الإدخال ما اتفتحش في التشغيل الأول');
+		host.log.commands.find((entry) => entry.id === 'alif.stopRun').callback();
+		await host.run();
+		host.sockets[1].onmessage({ data: JSON.stringify({ type: 'output', text: 'اسمك: ' }) });
+		assert.equal(prompts, 2, 'صندوق الإدخال في التشغيل الثاني اتمنع بسبب صندوق التشغيل الأول');
+	} finally {
+		host.restore();
+	}
+});
+
+test('زر التشغيل الواحد: الضغط أثناء التشغيل يوقف البرنامج بلا رسالة «قيد التشغيل بالفعل»', async () => {
+	const host = webRunHost((api, log) => {
+		log.configuration = { runInTerminal: false };
+	});
+	try {
+		await host.run();
+		assert.equal(host.sockets.length, 1, 'التشغيل الأول ما فتحش اتصال');
+		host.log.notices.length = 0;
+		await host.run();
+		assert.equal(host.sockets.length, 1, 'الضغط الثاني فتح تشغيل جديد بدل ما يوقف الشغال');
+		assert.equal(host.sockets[0].readyState, 3, 'الضغط الثاني ما قفلش الاتصال، يعني البرنامج لسه شغال');
+		const blocked = host.log.notices.find((notice) => /قيد التشغيل بالفعل/.test(String(notice.message)));
+		assert.equal(blocked, undefined, 'ظهرت رسالة «هناك برنامج قيد التشغيل بالفعل»');
+		const stopItem = host.log.statusBar.find((item) => item.command === 'alif.stopRun');
+		assert.equal(stopItem.visible, false, 'زر الإيقاف فضل ظاهر بعد الإيقاف');
+	} finally {
+		host.restore();
+	}
+});
+
+test('شريط العنوان فيه زر واحد للتشغيل والإيقاف في نفس الموضع', () => {
+	const menu = (contributes.menus['editor/title/run'] || []).filter(
+		(entry) => entry.command === 'alif.runCode' || entry.command === 'alif.stopRun'
+	);
+	assert.equal(menu.length, 2, 'لازم مدخلين: واحد وقت التشغيل وواحد وقت السكون');
+	const run = menu.find((entry) => entry.command === 'alif.runCode');
+	const stop = menu.find((entry) => entry.command === 'alif.stopRun');
+	assert.equal(run.group, stop.group, 'الزرّين في مكانين مختلفين في شريط العنوان');
+	assert.match(String(run.when), /!\s*alif\.running/, 'زر التشغيل لازم يختفي وقت التشغيل');
+	assert.match(String(stop.when), /alif\.running/, 'زر الإيقاف لازم يظهر وقت التشغيل فقط');
+});
+
+test('الإيقاف وقت تشغيل السيرفر بيقفل الاتصال حتى لو فيه طرفية ديسكتوب قديمة مفتوحة', async () => {
+	let hasInterpreter = true;
+	const fakeChild = {
+		spawnSync: () => (hasInterpreter ? { error: null, stdout: 'alif 5.1.0\n' } : { error: new Error('ENOENT') }),
+	};
+	const sockets = [];
+	class Socket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			sockets.push(this);
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) this.onopen();
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	const previous = globalThis.WebSocket;
+	const { log, api } = activate({ child_process: fakeChild });
+	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/mix.alif', toString: () => 'file:///tmp/mix.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اطبع("مرحبا")',
+			save: async () => true,
+		},
+	};
+	globalThis.WebSocket = Socket;
+	try {
+		// تشغيل على الديسكتوب بيسيب طرفية مفتوحة
+		await command('alif.runCode')();
+		assert.equal(api.window.terminals.length, 1, 'التشغيل على الديسكتوب ما فتحش طرفية');
+		// المفسّر اختفى، فالتشغيل بيروح للسيرفر والطرفية القديمة لسه مفتوحة
+		hasInterpreter = false;
+		api.window.showWarningMessage = async () => 'شغّل عبر السيرفر';
+		await command('alif.runCode')();
+		assert.equal(sockets.length, 1, 'التشغيل عبر السيرفر ما فتحش اتصال');
+		// الزر الواحد وقت التشغيل لازم يقفل الاتصال، مش الطرفية القديمة
+		await command('alif.runCode')();
+		assert.equal(sockets[0].readyState, 3, 'الاتصال بالسيرفر فضل مفتوح، يعني البرنامج لسه شغال');
+		assert.equal(api.window.terminals.length, 1, 'الطرفية القديمة اتقفلت بدل الاتصال');
+		const last = log.notices.at(-1);
+		assert.doesNotMatch(String(last && last.message), /طرفية/, 'الإيقاف قال إنه قفل طرفية بدل ما يقفل الاتصال');
+		assert.match(channelText(log), /أُغلق الاتصال بالسيرفر/, 'الإيقاف ما قالش إنه قطع الاتصال بالسيرفر');
+	} finally {
+		globalThis.WebSocket = previous;
+	}
 });

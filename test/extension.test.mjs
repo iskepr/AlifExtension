@@ -3081,3 +3081,92 @@ test('إيقاف تشغيل وصندوق إدخاله مفتوح ما بيمنع
 		host.restore();
 	}
 });
+
+test('زر التشغيل الواحد: الضغط أثناء التشغيل يوقف البرنامج بلا رسالة «قيد التشغيل بالفعل»', async () => {
+	const host = webRunHost((api, log) => {
+		log.configuration = { runInTerminal: false };
+	});
+	try {
+		await host.run();
+		assert.equal(host.sockets.length, 1, 'التشغيل الأول ما فتحش اتصال');
+		host.log.notices.length = 0;
+		await host.run();
+		assert.equal(host.sockets.length, 1, 'الضغط الثاني فتح تشغيل جديد بدل ما يوقف الشغال');
+		assert.equal(host.sockets[0].readyState, 3, 'الضغط الثاني ما قفلش الاتصال، يعني البرنامج لسه شغال');
+		const blocked = host.log.notices.find((notice) => /قيد التشغيل بالفعل/.test(String(notice.message)));
+		assert.equal(blocked, undefined, 'ظهرت رسالة «هناك برنامج قيد التشغيل بالفعل»');
+		const stopItem = host.log.statusBar.find((item) => item.command === 'alif.stopRun');
+		assert.equal(stopItem.visible, false, 'زر الإيقاف فضل ظاهر بعد الإيقاف');
+	} finally {
+		host.restore();
+	}
+});
+
+test('شريط العنوان فيه زر واحد للتشغيل والإيقاف في نفس الموضع', () => {
+	const menu = (contributes.menus['editor/title/run'] || []).filter(
+		(entry) => entry.command === 'alif.runCode' || entry.command === 'alif.stopRun'
+	);
+	assert.equal(menu.length, 2, 'لازم مدخلين: واحد وقت التشغيل وواحد وقت السكون');
+	const run = menu.find((entry) => entry.command === 'alif.runCode');
+	const stop = menu.find((entry) => entry.command === 'alif.stopRun');
+	assert.equal(run.group, stop.group, 'الزرّين في مكانين مختلفين في شريط العنوان');
+	assert.match(String(run.when), /!\s*alif\.running/, 'زر التشغيل لازم يختفي وقت التشغيل');
+	assert.match(String(stop.when), /alif\.running/, 'زر الإيقاف لازم يظهر وقت التشغيل فقط');
+});
+
+test('الإيقاف وقت تشغيل السيرفر بيقفل الاتصال حتى لو فيه طرفية ديسكتوب قديمة مفتوحة', async () => {
+	let hasInterpreter = true;
+	const fakeChild = {
+		spawnSync: () => (hasInterpreter ? { error: null, stdout: 'alif 5.1.0\n' } : { error: new Error('ENOENT') }),
+	};
+	const sockets = [];
+	class Socket {
+		constructor() {
+			this.readyState = 0;
+			this.sent = [];
+			sockets.push(this);
+			setTimeout(() => {
+				this.readyState = 1;
+				if (this.onopen) this.onopen();
+			}, 0);
+		}
+		send(text) {
+			this.sent.push(text);
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	const previous = globalThis.WebSocket;
+	const { log, api } = activate({ child_process: fakeChild });
+	const command = (id) => log.commands.find((entry) => entry.id === id).callback;
+	api.window.activeTextEditor = {
+		document: {
+			languageId: 'alif',
+			uri: { scheme: 'file', fsPath: '/tmp/mix.alif', toString: () => 'file:///tmp/mix.alif' },
+			isUntitled: false,
+			isDirty: false,
+			getText: () => 'اطبع("مرحبا")',
+			save: async () => true,
+		},
+	};
+	globalThis.WebSocket = Socket;
+	try {
+		// تشغيل على الديسكتوب بيسيب طرفية مفتوحة
+		await command('alif.runCode')();
+		assert.equal(api.window.terminals.length, 1, 'التشغيل على الديسكتوب ما فتحش طرفية');
+		// المفسّر اختفى، فالتشغيل بيروح للسيرفر والطرفية القديمة لسه مفتوحة
+		hasInterpreter = false;
+		api.window.showWarningMessage = async () => 'شغّل عبر السيرفر';
+		await command('alif.runCode')();
+		assert.equal(sockets.length, 1, 'التشغيل عبر السيرفر ما فتحش اتصال');
+		// الزر الواحد وقت التشغيل لازم يقفل الاتصال، مش الطرفية القديمة
+		await command('alif.runCode')();
+		assert.equal(sockets[0].readyState, 3, 'الاتصال بالسيرفر فضل مفتوح، يعني البرنامج لسه شغال');
+		assert.equal(api.window.terminals.length, 1, 'الطرفية القديمة اتقفلت بدل الاتصال');
+		const last = log.notices.at(-1);
+		assert.doesNotMatch(String(last && last.message), /طرفية/, 'الإيقاف قال إنه قفل طرفية بدل ما يقفل الاتصال');
+	} finally {
+		globalThis.WebSocket = previous;
+	}
+});

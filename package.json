@@ -112,13 +112,13 @@
       "editor/title/run": [
         {
           "command": "alif.runCode",
-          "when": "editorLangId == alif",
+          "when": "editorLangId == alif && !alif.running",
           "group": "0_alif@1"
         },
         {
           "command": "alif.stopRun",
           "when": "editorLangId == alif && alif.running",
-          "group": "0_alif@2"
+          "group": "0_alif@1"
         }
       ],
       "editor/context": [

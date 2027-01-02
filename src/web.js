@@ -4371,6 +4371,12 @@ function finishRun(output, notice, exitCode) {
 
 // البروتوكول مالوش أمر إيقاف، فالإيقاف عندنا معناه نقفل الاتصال بس
 function stopRun() {
+	// التشغيل عبر السيرفر هو اللي الزر بيمثله، فبيتقفل قبل أي طرفية قديمة
+	if (playgroundBusy) {
+		runGeneration += 1;
+		finishRun(runOutput(), 'أُغلق الاتصال بالسيرفر. لا يتضمن البروتوكول أمر إيقاف، فقد يستمر البرنامج هناك.');
+		return;
+	}
 	// على الديسكتوب: قفل الطرفية بيوقف المفسّر المحلي
 	if (terminal) {
 		terminal.dispose();
@@ -4378,17 +4384,11 @@ function stopRun() {
 		vscode.window.showInformationMessage('أُغلقت طرفية التشغيل، وتوقف المفسّر.');
 		return;
 	}
-	const output = runOutput();
-	if (!playgroundBusy) {
-		// حالة عالقة: ننضّفها بدل ما نحجب التشغيل لحد ما المستخدم يعيد تحميل المحرر
-		closePlayground();
-		disposeRunView();
-		setRunning(false);
-		vscode.window.showInformationMessage('لا يوجد برنامج قيد التشغيل الآن. نُظّفت حالة التشغيل العالقة.');
-		return;
-	}
-	runGeneration += 1;
-	finishRun(output, 'أُوقف البرنامج، وأُغلق الاتصال بالسيرفر.');
+	// حالة عالقة: ننضّفها بدل ما تحجب التشغيل لحد ما المستخدم يعيد تحميل المحرر
+	closePlayground();
+	disposeRunView();
+	setRunning(false);
+	vscode.window.showInformationMessage('لا يوجد برنامج قيد التشغيل الآن. نُظّفت حالة التشغيل العالقة.');
 }
 
 function markErrorLine(editor, text) {

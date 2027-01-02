@@ -3166,6 +3166,7 @@ test('الإيقاف وقت تشغيل السيرفر بيقفل الاتصال 
 		assert.equal(api.window.terminals.length, 1, 'الطرفية القديمة اتقفلت بدل الاتصال');
 		const last = log.notices.at(-1);
 		assert.doesNotMatch(String(last && last.message), /طرفية/, 'الإيقاف قال إنه قفل طرفية بدل ما يقفل الاتصال');
+		assert.match(channelText(log), /أُغلق الاتصال بالسيرفر/, 'الإيقاف ما قالش إنه قطع الاتصال بالسيرفر');
 	} finally {
 		globalThis.WebSocket = previous;
 	}
